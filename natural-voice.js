@@ -43,11 +43,39 @@ export function splitProsodicClauses(sentence) {
   return parts;
 }
 
-export function buildSentencePhonemeIds(sentence, config, phonemizer) {
+// Normalize currency, percentages, and standalone "No." before feeding espeak-ng
+// so Spanish "$15" reads naturally as "15 dólares" (never "dólar 15") and "No." never reads as "Número/Number".
+export function prepareTextForSpeech(text, language) {
+  let out = (text ?? '').trim();
+  if (!out) return '';
+  if (/^No[.!]?$/u.test(out)) {
+    return out[0] === 'N' ? 'no' + out.slice(2) : out;
+  }
+  if (language === 'es') {
+    out = out
+      .replace(/\$(\d+)[.,](\d{2})\b/gu, (_, d, c) =>
+        `${d} ${d === '1' ? 'dólar' : 'dólares'} con ${c}`)
+      .replace(/\$(\d+)\b/gu, (_, d) =>
+        `${d} ${d === '1' ? 'dólar' : 'dólares'}`)
+      .replace(/(\d+)\s*%/gu, '$1 por ciento');
+  } else {
+    out = out
+      .replace(/\$(\d+)\.00\b/gu, (_, d) => `${d} ${d === '1' ? 'dollar' : 'dollars'}`)
+      .replace(/\$(\d+)\.(\d{2})\b/gu, (_, d, c) =>
+        `${d} ${d === '1' ? 'dollar' : 'dollars'} and ${Number(c)} cents`)
+      .replace(/\$(\d+)\b/gu, (_, d) =>
+        `${d} ${d === '1' ? 'dollar' : 'dollars'}`)
+      .replace(/(\d+)\s*%/gu, '$1 percent');
+  }
+  return out;
+}
+
+export function buildSentencePhonemeIds(sentence, config, phonemizer, language = 'en') {
+  const spokenSentence = prepareTextForSpeech(sentence, language);
   const map = config.phoneme_id_map;
   const pad = map._ ?? [0];
   const ids = [...(map['^'] ?? []), ...pad];
-  const clauses = splitProsodicClauses(sentence);
+  const clauses = splitProsodicClauses(spokenSentence);
 
   for (let i = 0; i < clauses.length; i++) {
     const { text, pauseMark, endMark } = clauses[i];
@@ -230,7 +258,7 @@ export async function synthesizeNatural(text, language, { Tensor, Session, phone
   let totalLength = 0;
 
   for (let i = 0; i < sentences.length; i++) {
-    const ids = buildSentencePhonemeIds(sentences[i], config, phonemizer);
+    const ids = buildSentencePhonemeIds(sentences[i], config, phonemizer, language);
     if (ids.length <= 3) continue;
 
     const input = new Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length]).ort_tensor;

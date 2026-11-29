@@ -1,4 +1,5 @@
 import { dataCacheName, modelRevisions, runtime } from './assets.js';
+import { collapseRepeatedPhrases } from './echo-guard.js';
 import { createIncrementalMelExtractor } from './mel-extractor.js';
 import { synthesizeNatural, warmNaturalVoiceModel } from './natural-voice.js';
 import { shortenEncoder } from './whisper-encoder.js';
@@ -11,8 +12,8 @@ const languageIds = { en: 50259, es: 50262 };
 const noSpeechId = 50362; // Whisper's <|nocaptions|> token.
 const nonSpeechCue = /(?:\[([^\[\]]+)\]|\(([^()]+)\))/gu;
 const noiseWords = /^(?:(?:background|instrumental|upbeat|soft|loud) )?(?:silence|noise|music|singing|laughter|laughing|applause|cheering|coughing|cough|sighing|breathing|static|wind|inaudible|unintelligible|blank audio|música|ruido|risa|risas|aplausos|silencio|tos|suspiro|ininteligible|inaudible)$/iu;
-const boilerplateHallucination = /^(?:thanks? (?:you )?for watching[.!]?|thank you very much for watching[.!]?|(?:please )?(?:like and )?subscribe[.!]?|subt[íi]tulos (?:realizados |creados )?por\b.*|amara\.org.*|gracias por ver(?: el video)?[.!]?|¡?suscr[íi]bete!?|captioned by\b.*|transcribed by\b.*)$/iu;
-const trailingWatermark = /\s*(?:subt[íi]tulos (?:realizados |creados )?por\b.*|gracias por ver el video[.!]?|thanks for watching[.!]?)$/iu;
+const boilerplateHallucination = /^(?:thanks? (?:you )?for watching(?:[,!.\s].*)?$|thank you (?:very|so) much for watching[.!]?|(?:please )?(?:like and )?subscribe[.!]?|subt[íi]tulos (?:(?:realizados|creados) )?(?:por|en)\b.*|amara\.org.*|gracias por ver(?: el video)?[.!]?|(?:no olvides suscribirte|¡?suscr[íi]bete\b).*|captioned by\b.*|transcribed by\b.*)$/iu;
+const trailingWatermark = /\s*(?:subt[íi]tulos (?:(?:realizados|creados) )?(?:por|en)\b.*|gracias por ver(?: el video)?[.!]?|thanks? (?:you )?for watching[.!]?)$/iu;
 const spanishMarkers = /[¿¡ñáéíóúü]|\b(?:talla|gracias|quiero|quisiera|puedo|puede|puedes|tiene|tienen|por|para|una|uno|unos|unas|usted|ustedes|hola|entiend(?:o|e|es|en|a|as)|tienda|probador(?:es)?|cuanto|cuánto|cuesta|cuestan|vale|precio|recibo|devolver|cambiar|cambio|grande|pequen[oa]|pequeñ[oa]|mediana|mediano|chica|chico|bolsa|efectivo|tarjeta|dolar(?:es)?|peso(?:s)?|disculpe|disculpa|perdon|perdón|ayuda|ayudar|favor|nada|buenos|buenas|claro|esto|esta|este|eso|donde|dónde|cuando|cuándo|como|cómo|quien|quién|cual|cuál|quince|cincuenta|veinte|treinta|cuarenta|cien|llevo|descuento|baño|bano|agua|cuenta|mesa|comida|menú|menu|salida|entrada|derecha|izquierda|calle|hotel|aeropuerto|boleto|maleta|llave|hora|hoy|mañana|ayer|dinero|número|numero|teléfono|telefono|necesito|busco|habla|hablas|español|espanol|inglés|ingles|momento|espera|aquí|aqui|allí|alli|más|mas|menos|muy|todo|todos|bien|mal|sí)\b/iu;
 const englishMarkers = /\b(?:the|you|your|yours|this|that|these|those|have|has|had|where|what|when|which|who|how|much|many|please|would|could|should|can|will|need|want|looking|like|receipt|return|exchange|refund|size|small|medium|large|larger|smaller|fitting|room|rooms|bathroom|restroom|water|table|check|menu|bill|paid|pay|dollars|cents|cash|card|credit|debit|bag|total|price|cost|change|money|help|thank|thanks|sorry|excuse|welcome|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|hundred|understand|speak|english|spanish|days|intended|today|tomorrow|yesterday|street|hotel|airport|ticket|phone|number|moment|wait|here|there|good|morning|afternoon|evening|night|hello|yes)\b/iu;
 const translations = new Map();
@@ -185,28 +186,7 @@ function probAt(data, offset, len, targetIdx) {
   return Math.exp(targetVal - peak) / total;
 }
 
-function applyRepeatPenalty(data, offset, history) {
-  const h = history.length;
-  if (h < 5) return;
-  const last1 = history[h - 1];
-  const last2 = history[h - 2];
-  const last3 = history[h - 3];
-  const counts = new Map();
-  for (let i = 0; i <= h - 3; i++) {
-    if (history[i] === last2 && history[i + 1] === last1) {
-      const nextTok = history[i + 2];
-      counts.set(nextTok, (counts.get(nextTok) ?? 0) + 1);
-      if (i >= 1 && history[i - 1] === last3) {
-        data[offset + nextTok] -= 3.2;
-      }
-    }
-  }
-  for (const [tok, count] of counts) {
-    if (count >= 2) data[offset + tok] -= 3.6;
-  }
-}
-
-function fastArgmaxLogProb(data, offset, len, isFirst, rt, history) {
+function fastArgmaxLogProb(data, offset, len, isFirst, rt) {
   const suppress = rt.suppressTokens;
   for (let i = 0; i < suppress.length; i++) data[offset + suppress[i]] = -Infinity;
   if (isFirst) {
@@ -214,7 +194,6 @@ function fastArgmaxLogProb(data, offset, len, isFirst, rt, history) {
     for (let i = 0; i < begin.length; i++) data[offset + begin[i]] = -Infinity;
   }
   for (let i = rt.eosId + 1; i < len; i++) data[offset + i] = -Infinity;
-  if (history?.length >= 5) applyRepeatPenalty(data, offset, history);
 
   let bestIdx = 0;
   let bestVal = data[offset];
@@ -253,7 +232,7 @@ function disposePrefill(prefillOut, rt) {
   }
 }
 
-function hasTokenLoop(generated) {
+export function hasTokenLoop(generated) {
   const n = generated.length;
   if (n < 6) return 0;
   for (let span = 1; span <= 8 && span * 3 <= n; span++) {
@@ -280,7 +259,7 @@ function hasTokenLoop(generated) {
   return 0;
 }
 
-function cleanTranscript(text) {
+export function cleanTranscript(text) {
   if (/[♪♫]/u.test(text) || /^\s*(?:\[[^\[\]]+\]|\([^()]+\))\s*[.!?]?\s*$/u.test(text)) return '';
   const words = text
     .replace(nonSpeechCue, (cue, square, round) =>
@@ -291,7 +270,9 @@ function cleanTranscript(text) {
     .trim();
   if (/^(?:[uú]h+|um+|m+h*m+|ah+|eh+)[.!?…]*$/iu.test(words)) return '';
   if (boilerplateHallucination.test(words)) return '';
-  return /[\p{L}\p{N}]/u.test(words) ? words : '';
+  const collapsed = collapseRepeatedPhrases(words);
+  if (boilerplateHallucination.test(collapsed)) return '';
+  return /[\p{L}\p{N}]/u.test(collapsed) ? collapsed : '';
 }
 
 function normalized(text) {
@@ -304,7 +285,7 @@ function preserveCase(source, replacement) {
     : replacement;
 }
 
-function correctSpanish(text) {
+export function correctSpanish(text) {
   // Correct unambiguous non-word Spanish ASR homophones and mergers from Whisper Base q8.
   return text
     .replace(/\bmentiendes\b/giu, word => preserveCase(word, 'me entiendes'))
@@ -325,7 +306,7 @@ function correctSpanish(text) {
     .replace(/\bquiero\s+saver\b/giu, word => preserveCase(word, 'quiero saber'));
 }
 
-function hasRepeatedPhrase(text, shortClip) {
+export function hasRepeatedPhrase(text, shortClip) {
   const words = text.toLowerCase().match(/\p{L}+/gu) ?? [];
   for (let size = 1; size <= 10 && size * 3 <= words.length; size++) {
     const phrase = words.slice(-size).join(' ');
@@ -341,7 +322,7 @@ const spanishDiacritics = /[¿¡ñáéíóúü]/gu;
 const spanishMarkersGlobal = new RegExp(spanishMarkers.source, 'giu');
 const englishMarkersGlobal = new RegExp(englishMarkers.source, 'giu');
 
-function languageEvidence(text, language) {
+export function languageEvidence(text, language) {
   if (language === 'es') {
     const hits = (text.match(spanishMarkersGlobal)?.length ?? 0)
       + (text.match(spanishDiacritics)?.length ? 1 : 0);
@@ -848,15 +829,18 @@ async function recognizeAudio(
 
     let logConfidence = 0;
     for (let i = 0; i < tokenLogProbs.length; i++) logConfidence += tokenLogProbs[i];
+    const confidence = generated.length ? Math.exp(logConfidence / generated.length) : 0;
     const decoded = speech.tokenizer.decode(generated, { skip_special_tokens: true });
+    const rawTrimmed = decoded.replace(/\s+/gu, ' ').trim();
     const text = cleanTranscript(decoded);
+    const wasCollapsed = Boolean(text && rawTrimmed.length >= text.length * 1.7);
     const finalText = language === 'es' && text ? correctSpanish(text) : text;
     return {
       text: finalText,
       language,
-      confidence: generated.length ? Math.exp(logConfidence / generated.length) : 0,
+      confidence,
       tokens: generated,
-      repeated: Boolean(loopSpan) || hasRepeatedPhrase(finalText, shortReply) || generated.length >= maxTokens,
+      repeated: Boolean(loopSpan) || (wasCollapsed && confidence < .52) || hasRepeatedPhrase(finalText, shortReply) || generated.length >= maxTokens,
     };
   }
 }

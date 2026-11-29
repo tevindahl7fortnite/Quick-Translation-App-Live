@@ -326,10 +326,10 @@ export function createIncrementalMelExtractor(rawMelFilters) {
       const a = Math.abs(samples[i]);
       if (a > peak) peak = a;
     }
-    // Lift quiet across-the-counter speech (0.014 <= peak < 0.36) into Whisper's -9 dBFS training sweet spot
-    // in log-mel space without invalidating cached frames or amplifying near-zero room hiss.
-    const logGain = (peak >= 0.014 && peak < 0.36)
-      ? 2 * Math.log(Math.min(7.0, 0.36 / peak)) * INV_LN10
+    // Gently lift soft across-the-counter speech (0.032 <= peak < 0.28, max 3.2x / +10 dB)
+    // without boosting ambient room noise (< 0.032) that would lower Whisper's noSpeech rejection.
+    const logGain = (peak >= 0.032 && peak < 0.28)
+      ? 2 * Math.log(Math.min(3.2, 0.28 / peak)) * INV_LN10
       : 0;
 
     let globalMax = -Infinity;

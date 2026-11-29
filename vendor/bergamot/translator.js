@@ -23,7 +23,9 @@ if (!(typeof window !== 'undefined' && window.Worker)) {
         constructor(url) {
             this.#worker = new Promise(async (accept) => {
                 const {Worker} = await import(/* webpackIgnore: true */ 'node:worker_threads');
-                accept(new Worker(url));
+                const w = new Worker(url);
+                w.unref();
+                accept(w);
             });
         }
 
@@ -83,6 +85,7 @@ export class CancelledError extends Error {}
          * @type {Promise<Model[]>}
          */
         this.registry = this.loadModelRegistery();
+        this.registry.catch(() => {});
 
         /**
          * Map of downloaded model data files as buffers per model.
@@ -185,7 +188,12 @@ export class CancelledError extends Error {}
 
         // Await initialisation. This will also nicely error out if the WASM
         // runtime fails to load.
-        await call('initialize', this.options);
+        try {
+            await call('initialize', this.options);
+        } catch (e) {
+            worker.terminate();
+            throw e;
+        }
 
         /**
          * Little wrapper around the message passing api of Worker to make it
@@ -224,8 +232,14 @@ export class CancelledError extends Error {}
      * }>}
      */
     async loadModelRegistery() {
-        const response = await fetch(this.registryUrl, {credentials: 'omit'});
-        const registry = await response.json();
+        let registry;
+        if (typeof window === 'undefined' && String(this.registryUrl).startsWith('file:')) {
+            const {readFile} = await import(/* webpackIgnore: true */ 'node:fs/promises');
+            registry = JSON.parse(await readFile(new URL(this.registryUrl), 'utf8'));
+        } else {
+            const response = await fetch(this.registryUrl, {credentials: 'omit'});
+            registry = await response.json();
+        }
 
         // Add 'from' and 'to' keys for each model.
         return Array.from(Object.entries(registry), ([key, files]) => {
@@ -814,6 +828,7 @@ export class LatencyOptimisedTranslator {
         // so that you can use that to catch any errors that happened during
         // loading.
         this.worker = this.backing.loadWorker().then(worker => ({...worker, idle:true}));
+        this.worker.catch(() => {});
     }
 
     /**
@@ -882,8 +897,10 @@ export class LatencyOptimisedTranslator {
 
         // Terminate the worker (I don't care if this fails)
         try {
-            const {worker} = await this.worker;
-            worker.terminate();
+            const loaded = await this.worker;
+            loaded?.worker?.terminate();
+        } catch {
+            // Worker already failed initialization and terminated itself.
         } finally {
             this.worker = null;
         }
@@ -960,6 +977,11 @@ export class LatencyOptimisedTranslator {
                 if (this.pending)
                     this.notify();
             } catch (e) {
+                if (this.pending) {
+                    const {reject} = this.pending;
+                    this.pending = null;
+                    reject(e);
+                }
                 this.backing.onerror(e);
             }
         });

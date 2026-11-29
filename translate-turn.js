@@ -1,4 +1,5 @@
 import { dataCacheName } from './assets.js';
+import { collapseRepeatedPhrases } from './echo-guard.js';
 import { runEngine } from './engine.js';
 import { hasLegacyQuickTranslation, hasLegacyTranslation, hasQuickTranslation } from './offline.js';
 
@@ -9,7 +10,7 @@ let legacyTranslator;
 
 const SPANISH_QUESTION_START = /^(?:(?:hola|disculp[ae]|perd[oó]n|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|oye|oiga)[,\s]+)?(?:¿|(?:a\s+)?d[oó]nde\b|cu[aá]nto(?:s|as)?\b|cu[aá]ndo\b|c[oó]mo\s+(?:est[aá]s?|est[aá]n|puedo|se|llego|funciona)|qu[eé]\s+(?:hora|precio|talla|tama[ñn]o|es|son|hay|pas[oó]|recomienda|significa)|cu[aá]l(?:es)?\s+(?:es|son)|qui[eé]n\b|puedo\b|puede(?:s|n)?\b|podr[ií]a(?:s|n)?\b|tiene(?:s|n)?\b|hay\s+(?:un|una|alg[uú]n|alguna|ba[ñn]o|mesa|descuento|talla|cambio)|acepta(?:n|s)?\b|habla(?:s|n)?\s+(?:ingl[eé]s|espa[ñn]ol)|me\s+(?:puede(?:s)?|podr[ií]a(?:s)?|da(?:s)?|cobra(?:s)?|ayuda(?:s)?|entiende(?:s)?))\b/iu;
 const ENGLISH_QUESTION_START = /^(?:(?:hi|hello|excuse\s+me|sorry|pardon\s+me)[,\s]+)?(?:where\s+(?:is|are|can|do|did)|how\s+(?:much|many|do|does|did|can|could|long|far|are\s+you)|what\s+(?:is|are|time|size|price|kind|do|does)|when\s+(?:is|are|do|does|can|will)|which\s+(?:one|way|size)|who\s+(?:is|are|can)|can\s+(?:i|you|we|they)|could\s+(?:i|you|we)|would\s+you\b|do\s+you\b|does\s+(?:this|that|it)|is\s+(?:this|that|there|it)|are\s+(?:there|these|those|you)|may\s+i\b|have\s+you\s+got\b)\b/iu;
-const DANGLING_QUESTION_TAIL = /\b(?:el|la|los|las|un|una|unos|unas|de|del|al|a|en|con|por|para|mi|tu|su|the|a|an|to|for|with|in|on|at|of|my|your|our|this|that)$/iu;
+const DANGLING_QUESTION_TAIL = /\b(?:el|la|los|las|un|una|unos|unas|del|al|mi|tu|su|the|a|an|my|your|our)$/iu;
 
 function createTranslator(registryPath) {
   return import('./vendor/bergamot/translator.js').then(({ LatencyOptimisedTranslator }) =>
@@ -82,14 +83,30 @@ export function normalizeSourceText(text, source) {
     out = out.replace(/[,—–-]+$/u, '') + '?';
   }
   if (source === 'es' && out.endsWith('?')) {
-    if (!out.includes('¿')) out = '¿' + out;
+    if (!out.includes('¿')) {
+      const vocative = out.match(/^((?:Hola|Disculp[ae]|Perd[oó]n|Buenos\s+d[ií]as|Buenas\s+tardes|Buenas\s+noches|Oye|Oiga),\s+)(.+)$/iu);
+      if (vocative) {
+        const rest = vocative[2].replace(/^\p{L}/u, ch => ch.toLowerCase());
+        out = `${vocative[1]}¿${rest}`;
+      } else {
+        out = '¿' + out;
+      }
+    }
+    const accentWord = (_m, lead, maybeSuffix) => {
+      const suffix = typeof maybeSuffix === 'string' ? maybeSuffix : '';
+      const map = { donde: 'dónde', cuanto: 'cuánto', cuando: 'cuándo', como: 'cómo', cual: 'cuál', quien: 'quién', que: 'qué' };
+      const base = map[lead.toLowerCase()] ?? lead;
+      const cased = lead[0] === lead[0].toUpperCase() ? base[0].toUpperCase() + base.slice(1) : base;
+      return '¿' + cased + suffix;
+    };
     out = out
-      .replace(/^¿Donde\b/u, '¿Dónde')
-      .replace(/^¿Cuanto(s|as)?\b/u, '¿Cuánto$1')
-      .replace(/^¿Cuando\b/u, '¿Cuándo')
-      .replace(/^¿Como\b/u, '¿Cómo')
-      .replace(/^¿Cual(es)?\b/u, '¿Cuál$1')
-      .replace(/^¿Quien(es)?\b/u, '¿Quién$1');
+      .replace(/¿(donde)\b/iu, accentWord)
+      .replace(/¿(cuanto)(s|as)?\b/iu, accentWord)
+      .replace(/¿(cuando)\b/iu, accentWord)
+      .replace(/¿(como)\b/iu, accentWord)
+      .replace(/¿(cual)(es)?\b/iu, accentWord)
+      .replace(/¿(quien)(es)?\b/iu, accentWord)
+      .replace(/¿(que)\b/iu, accentWord);
   }
   return out;
 }
@@ -114,7 +131,9 @@ function retailOverride(text, source, target) {
     if (/^donde (?:esta|queda) el probador$/u.test(phrase)) return 'Where is the fitting room?';
     if (/^donde (?:estan|quedan) los probadores$/u.test(phrase)) return 'Where are the fitting rooms?';
     if (phrase === 'cuanto cuesta' || phrase === 'cuanto es' || phrase === 'cuanto sale') return 'How much is it?';
-    if (phrase === 'cuanto cuesta esto') return 'How much does this cost?';
+    if (/^(?:(?:disculp[ae]|perdon|hola) )?cuanto cuesta esto$/u.test(phrase)) {
+      return /^(?:disculp|perdon)/u.test(phrase) ? 'Excuse me, how much does this cost?' : 'How much does this cost?';
+    }
     if (phrase === 'la cuenta por favor' || phrase === 'me trae la cuenta por favor' || phrase === 'me da la cuenta por favor') {
       return 'Could I have the check, please?';
     }
@@ -175,10 +194,9 @@ function cleanTranslation(translated, sourceText, source, target) {
     if (out.startsWith('¡') && !out.includes('!')) out = out.slice(1).trim();
     if (out.endsWith('?') && !out.includes('¿')) out = '¿' + out;
   }
-  // Collapse accidental duplicate short sentences (e.g. "Gracias. Gracias.") when source does not repeat.
-  const dup = out.match(/^([^.!?]{1,40}[.!?])\s+\1$/iu);
-  if (dup && !/^([^.!?]{1,40}[.!?])\s+\1$/iu.test(sourceText.trim())) {
-    out = dup[1];
+  // Collapse accidental duplicate sentences or clauses when source did not repeat.
+  if (collapseRepeatedPhrases(sourceText) === sourceText.replace(/\s+/gu, ' ').trim()) {
+    out = collapseRepeatedPhrases(out);
   }
   return out;
 }

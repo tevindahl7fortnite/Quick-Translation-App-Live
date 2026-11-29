@@ -1,4 +1,5 @@
 import { runEngine, cancelCaption, resetEngine } from './engine.js';
+import { isSpeakerEchoBleed } from './echo-guard.js';
 import {
   setupOffline,
   ensureActiveVoiceDownloaded,
@@ -59,20 +60,23 @@ function refreshSystemVoiceCache() {
   bestSystemVoices.clear();
   const list = window.speechSynthesis?.getVoices?.() ?? [];
   if (!list.length) return;
-  const allowCloudAssist = navigator.onLine;
   for (const lang of ['en', 'es']) {
-    const candidates = list.filter(v =>
-      (allowCloudAssist || v.localService) && v.lang.toLowerCase().split(/[-_]/)[0] === lang,
+    // Strictly prefer local on-device voices so SpeechSynthesis never hangs on network or desyncs onend timing.
+    const localCandidates = list.filter(v =>
+      v.localService && v.lang.toLowerCase().split(/[-_]/)[0] === lang,
     );
+    const allCandidates = localCandidates.length
+      ? localCandidates
+      : list.filter(v => v.lang.toLowerCase().split(/[-_]/)[0] === lang);
     const score = v => (/\b(?:siri|natural|premium|enhanced)\b/i.test(v.name) ? 14 : 0)
       + (PREFERRED_VOICE.test(v.name) ? 6 : 0)
       + (v.lang === locales[lang] ? 4 : 0)
-      + (v.localService ? 2 : 0)
+      + (v.localService ? 4 : 0)
       + Number(Boolean(v.default))
       - (NOVELTY_VOICE.test(v.name) ? 30 : 0);
-    candidates.sort((a, b) => score(b) - score(a));
-    if (candidates[0] && score(candidates[0]) > -10) {
-      bestSystemVoices.set(lang, candidates[0]);
+    allCandidates.sort((a, b) => score(b) - score(a));
+    if (allCandidates[0] && score(allCandidates[0]) > -10) {
+      bestSystemVoices.set(lang, allCandidates[0]);
     }
   }
 }
@@ -250,13 +254,16 @@ function close(session, title = 'Ready to listen', help = 'Tap Start listening. 
 }
 
 function listen(session) {
-  if (current !== session) return;
+  if (current !== session || activeReplay) return;
+  clearTimeout(session.timer);
+  session.timer = undefined;
   session.queuedLiveTranslate = undefined;
   resetLiveCard();
   session.recordingId = (session.recordingId ?? 0) + 1;
   session.frameCount = 0;
   session.lead = [];
-  session.nextCaption = 0.30;
+  session.speechOnsetAt = 0;
+  session.nextCaption = 0.32;
   session.previewLanguage = undefined;
   session.lastPreview = undefined;
   session.lastVoicedFrame = 0;
@@ -270,7 +277,9 @@ function listen(session) {
   session.detector.reset();
   session.quietTime = 0;
   session.voiceTime = 0;
-  session.stream.getAudioTracks().forEach(track => { track.enabled = true; });
+  session.stream.getAudioTracks().forEach(track => {
+    if (!track.enabled) track.enabled = true;
+  });
   session.listening = true;
   const fixedLang = languageSelect.value === 'auto' ? undefined : languageSelect.value;
   setDirection(fixedLang);
@@ -294,6 +303,7 @@ function sliceArenaSamples(session, frameLimit = session.frameCount) {
 
 function captureFrame(session, frame) {
   if (current !== session || !session.listening) return;
+  if (session.cooldownUntil && Date.now() < session.cooldownUntil) return;
   const { voiced, rms, level = 0 } = session.detector.inspect(frame);
   pushAudioLevel(session, voiced ? Math.max(0.18, level) : level * 0.45);
 
@@ -302,15 +312,16 @@ function captureFrame(session, frame) {
     if (session.lead.length > 22) session.lead.shift();
     if (!voiced) return;
     const recentWindow = session.lead.slice(-14);
-    const speechFrames = session.lead.slice(-11).filter(block => block.voiced);
-    if (speechFrames.length < 5) return;
-    // Reject steady fan/hum drones by checking loudness envelope across the onset window.
+    const speechFrames = session.lead.slice(-12).filter(block => block.voiced);
+    if (speechFrames.length < 6) return;
+    // Reject steady fan/hum drones and brief room clicks by checking loudness modulation across onset.
     const levels = recentWindow.map(block => block.rms);
-    if (Math.max(...levels) < Math.max(0.0001, Math.min(...levels)) * 1.32) return;
+    if (Math.max(...levels) < Math.max(0.0001, Math.min(...levels)) * 1.38) return;
 
     session.frameCount = 0;
     for (const block of session.lead) appendArenaFrame(session, block.frame);
     session.lead = [];
+    session.speechOnsetAt = Date.now() - speechFrames.length * 20;
     session.sourceLanguage = languageSelect.value === 'auto' ? undefined : languageSelect.value;
     session.voiceTime = speechFrames.length * frameSeconds;
     session.lastVoicedFrame = session.frameCount;
@@ -332,7 +343,7 @@ function captureFrame(session, frame) {
     session.lastVoicedFrame = session.frameCount;
   }
 
-  const endSilence = session.voiceTime < 1.0 ? 0.42 : 0.48;
+  const endSilence = session.voiceTime < 1.0 ? 0.44 : 0.50;
   const totalSec = session.frameCount * frameSeconds;
   if (session.quietTime < endSilence && totalSec < 25) {
     if (session.warmReady && !captionJob && totalSec <= 23.5) {
@@ -340,7 +351,7 @@ function captureFrame(session, frame) {
         previewCaption(session, { isFinalCandidate: false });
       } else if (
         session.quietTime >= 0.18
-        && session.voiceTime >= 0.16
+        && session.voiceTime >= 0.18
         && (!session.lastPreview
           || session.lastPreview.coveredVoicedFrame < session.lastVoicedFrame
           || !session.lastPreview.isFinalCandidate)
@@ -352,39 +363,40 @@ function captureFrame(session, frame) {
     return;
   }
 
-  if (session.voiceTime < 0.14) {
+  if (session.voiceTime < 0.18) {
     listen(session);
     return;
   }
 
   session.listening = false;
   caption.dataset.streaming = 'false';
-  session.stream.getAudioTracks().forEach(track => { track.enabled = false; });
+  // Keep MediaStreamTrack enabled so iOS Safari's hardware Acoustic Echo Canceller stays converged across playback.
   const keepFrames = Math.min(session.frameCount, session.lastVoicedFrame + 13);
   const finalSamples = sliceArenaSamples(session, keepFrames);
   const lastVoicedFrame = session.lastVoicedFrame;
   const cachedPreview = session.lastPreview;
+  const speechOnsetAt = session.speechOnsetAt;
   const activeJob = (captionJob?.session === session && captionJob.recordingId === session.recordingId)
     ? captionJob
     : undefined;
   session.frameCount = 0;
   session.lead = [];
-  processTurn(session, finalSamples, { cachedPreview, lastVoicedFrame, activeJob });
+  processTurn(session, finalSamples, { cachedPreview, lastVoicedFrame, activeJob, speechOnsetAt });
 }
 
 function resolveWithRepairs(session, rawText, language) {
-  const repaired = applySelfCorrection(rawText, language);
   const canFollowUp = Boolean(
     session.lastTurn
     && session.lastTurn.language === language
     && Date.now() - session.lastTurn.at <= FOLLOWUP_WINDOW_MS,
   );
   if (canFollowUp) {
-    const followUp = applyFollowUpCorrection(session.lastTurn.text, repaired.text, language);
+    const followUp = applyFollowUpCorrection(session.lastTurn.text, rawText, language);
     if (followUp) {
       return { text: followUp.text, corrected: true, isFollowUp: true };
     }
   }
+  const repaired = applySelfCorrection(rawText, language);
   return { text: repaired.text, corrected: repaired.corrected, isFollowUp: false };
 }
 
@@ -438,6 +450,14 @@ function scheduleLiveTranslation(session, text, language, { isPartial = false } 
 function showCaption(session, rawText, language, { isPartial = false } = {}) {
   const { text, corrected } = resolveWithRepairs(session, rawText, language);
   if (!text) return;
+  if (isSpeakerEchoBleed({
+    text,
+    language,
+    onsetAt: session.speechOnsetAt || Date.now(),
+    lastSpoken: session.lastSpoken,
+  })) {
+    return;
+  }
 
   const prev = session.lastLiveSource ?? '';
   const normPrev = normCompare(prev);
@@ -601,28 +621,39 @@ function updateTranscriptTurn(item, text, language, translated, target) {
 }
 
 function speakWithSystemVoice(owner, text, voice, fallbackLocale) {
-  if (!window.speechSynthesis) return Promise.resolve(false);
+  if (!window.speechSynthesis) return Promise.resolve({ played: false, started: false });
   return new Promise(resolve => {
+    if (speechSynthesis.speaking || speechSynthesis.pending) {
+      speechSynthesis.cancel();
+    }
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = voice?.lang ?? fallbackLocale;
     if (voice) utterance.voice = voice;
     utterance.rate = 0.98;
+    let started = false;
+    let settled = false;
     let watchdog;
     function finish(played) {
+      if (settled) return;
+      settled = true;
       clearTimeout(watchdog);
-      utterance.onstart = utterance.onend = utterance.onerror = null;
+      utterance.onstart = utterance.onboundary = utterance.onend = utterance.onerror = null;
       owner.finishSpeech = undefined;
       if (!played) speechSynthesis.cancel();
-      resolve(played);
+      resolve({ played, started });
     }
-    watchdog = setTimeout(() => finish(false), 1800);
-    owner.finishSpeech = finish;
-    utterance.onstart = () => {
+    const markStarted = () => {
+      if (started) return;
+      started = true;
       clearTimeout(watchdog);
-      watchdog = setTimeout(() => finish(false), Math.max(5500, text.length * 145));
+      watchdog = setTimeout(() => finish(true), Math.max(6000, text.length * 150));
     };
+    watchdog = setTimeout(() => finish(started), 3000);
+    owner.finishSpeech = finish;
+    utterance.onstart = markStarted;
+    utterance.onboundary = markStarted;
     utterance.onend = () => finish(true);
-    utterance.onerror = () => finish(false);
+    utterance.onerror = () => finish(started);
     try {
       speechSynthesis.speak(utterance);
     } catch {
@@ -632,50 +663,63 @@ function speakWithSystemVoice(owner, text, voice, fallbackLocale) {
 }
 
 async function speakNaturalPipelined(owner, isAlive, text, language, voiceId) {
-  const clauses = text.length > 52 ? splitSentences(text, language) : [text];
-  if (clauses.length <= 1) {
-    const natural = await runEngine('naturalVoice', { text, language, voiceId });
-    return Boolean(natural && isAlive() && await playSamples(owner, natural.samples, natural.sampleRate));
+  const rawClauses = text.length > 52 ? splitSentences(text, language) : [text];
+  const clauses = rawClauses.filter(c => /[\p{L}\p{N}]/u.test(c));
+  if (!clauses.length) return false;
+  if (clauses.length === 1) {
+    const natural = await runEngine('naturalVoice', { text: clauses[0], language, voiceId });
+    return Boolean(natural && isAlive() && !owner.speechSkipped && await playSamples(owner, natural.samples, natural.sampleRate));
   }
+  let anyPlayed = false;
   let nextPromise = runEngine('naturalVoice', { text: clauses[0], language, voiceId });
   for (let i = 0; i < clauses.length; i++) {
     const chunk = await nextPromise;
-    if (!isAlive() || !chunk?.samples?.length) return false;
+    if (!isAlive() || owner.speechSkipped) return anyPlayed;
     nextPromise = i + 1 < clauses.length
       ? runEngine('naturalVoice', { text: clauses[i + 1], language, voiceId })
       : null;
     nextPromise?.catch(() => {});
+    if (!chunk?.samples?.length) continue;
     const ok = await playSamples(owner, chunk.samples, chunk.sampleRate);
-    if (!ok || !isAlive()) return false;
+    if (ok) anyPlayed = true;
+    if (!ok || !isAlive() || owner.speechSkipped) return anyPlayed;
   }
-  return true;
+  return anyPlayed;
 }
 
 async function speak(owner, text, language, isAlive = () => current === owner) {
+  owner.speechSkipped = false;
   const voiceId = getSelectedVoice();
   if (voiceId !== 'system' && hasNaturalVoice(language, voiceId)) {
     try {
-      if (await speakNaturalPipelined(owner, isAlive, text, language, voiceId)) return true;
+      if (await speakNaturalPipelined(owner, isAlive, text, language, voiceId) || owner.speechSkipped) {
+        return { played: true, mode: 'natural' };
+      }
     } catch (error) {
       console.warn('Natural voice playback failed', error);
+      if (owner.speechSkipped) return { played: true, mode: 'natural' };
     }
   }
-  if (!isAlive()) return false;
+  if (!isAlive() || owner.speechSkipped) return { played: false, mode: 'none' };
 
   if (!bestSystemVoices.size) refreshSystemVoiceCache();
   const systemVoice = bestSystemVoices.get(language);
-  // Always try iOS/browser native voice (even with default locale if getVoices() is still warming) before eSpeak fallback.
-  if (window.speechSynthesis && await speakWithSystemVoice(owner, text, systemVoice, locales[language])) {
-    return true;
+  if (window.speechSynthesis) {
+    const sysResult = await speakWithSystemVoice(owner, text, systemVoice, locales[language]);
+    // Never fall through to eSpeak if SpeechSynthesis already started uttering audio!
+    if (sysResult.played || sysResult.started) {
+      return { played: true, mode: 'system' };
+    }
   }
-  if (!isAlive()) return false;
+  if (!isAlive()) return { played: false, mode: 'none' };
 
   try {
     const samples = await runEngine('voice', { text, language });
-    return isAlive() && await playSamples(owner, samples, 22050);
+    const ok = isAlive() && await playSamples(owner, samples, 22050);
+    return { played: Boolean(ok), mode: 'offline' };
   } catch (error) {
     console.warn('Voice playback failed', error);
-    return false;
+    return { played: false, mode: 'none' };
   }
 }
 
@@ -706,15 +750,16 @@ function playSamples(owner, samples, sampleRate) {
   });
 }
 
-async function replayTurnAudio(btn, labelSpan, text, target) {
+async function replayTurnAudio(btn, labelSpan, text, target, idleLabel = 'Replay') {
   stopActiveReplay();
   if (current && (current.processing || current.frameCount > 0)) return;
 
-  const pausedSession = current?.listening ? current : undefined;
+  const pausedSession = (current && !current.processing) ? current : undefined;
   if (pausedSession) {
+    clearTimeout(pausedSession.timer);
+    pausedSession.timer = undefined;
     pausedSession.listening = false;
-    pausedSession.stream?.getAudioTracks().forEach(track => { track.enabled = false; });
-    display('speaking', 'Replaying ' + names[target] + '…', 'Tap Replay again or the orb to stop.');
+    display('speaking', 'Replaying ' + names[target] + '…', 'Tap ' + idleLabel + ' again or the orb to stop.');
   }
 
   let context = pausedSession?.context;
@@ -725,11 +770,12 @@ async function replayTurnAudio(btn, labelSpan, text, target) {
   }
 
   let cancelled = false;
-  const owner = { context, finishSpeech: undefined };
+  const owner = { context, finishSpeech: undefined, speechSkipped: false };
   const state = {
     btn,
     cancel() {
       cancelled = true;
+      owner.speechSkipped = true;
       owner.finishSpeech?.(false);
       window.speechSynthesis?.cancel();
     },
@@ -738,14 +784,20 @@ async function replayTurnAudio(btn, labelSpan, text, target) {
   btn.dataset.playing = 'true';
   if (labelSpan) labelSpan.textContent = 'Stop';
 
+  let replayOutcome = { played: false, mode: 'none' };
   try {
-    await speak(owner, text, target, () => !cancelled && activeReplay === state);
+    replayOutcome = await speak(owner, text, target, () => !cancelled && activeReplay === state);
   } finally {
     btn.dataset.playing = 'false';
-    if (labelSpan) labelSpan.textContent = 'Replay';
+    if (labelSpan) labelSpan.textContent = idleLabel;
     if (activeReplay === state) activeReplay = undefined;
     if (pausedSession && current === pausedSession) {
-      pausedSession.timer = setTimeout(() => listen(pausedSession), 240);
+      const endedAt = Date.now();
+      pausedSession.lastSpoken = { text, language: target, endedAt };
+      const cooldown = replayOutcome.mode === 'system' ? 720 : 500;
+      pausedSession.cooldownUntil = endedAt + cooldown;
+      clearTimeout(pausedSession.timer);
+      pausedSession.timer = setTimeout(() => listen(pausedSession), cooldown);
     }
   }
 }
@@ -779,7 +831,7 @@ function confirmTurn(session, choices) {
   });
 }
 
-async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFrame, activeJob } = {}) {
+async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFrame, activeJob, speechOnsetAt } = {}) {
   session.processing = true;
   session.queuedLiveTranslate = undefined;
   let workingSpinnerTimer;
@@ -857,6 +909,18 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
       listen(session);
       return;
     }
+
+    // Suppress speaker acoustic bleed if the device just picked up its own prior spoken translation.
+    if (!isFollowUp && isSpeakerEchoBleed({
+      text,
+      language,
+      onsetAt: speechOnsetAt || Date.now(),
+      lastSpoken: session.lastSpoken,
+    })) {
+      listen(session);
+      return;
+    }
+
     session.liveTranslateSeq++;
     session.queuedLiveTranslate = undefined;
     setDirection(language);
@@ -886,11 +950,16 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
     session.lastTurn = { text, language, translated, target, at: Date.now(), element: turnElement };
 
     display('speaking', 'Speaking ' + names[target] + '…', 'Tap the orb to skip · Listening resumes automatically.');
-    const played = await speak(session, translated, target);
+    session.lastSpoken = { text: translated, language: target, endedAt: Date.now() + 60000 };
+    const speechOutcome = await speak(session, translated, target);
     if (current !== session) return;
-    display('working', played ? 'Ready for the next turn' : 'Voice playback unavailable',
-      played ? 'Listening resumes now.' : 'Read the translation below. Listening resumes shortly.');
-    session.timer = setTimeout(() => listen(session), 260);
+    const endedAt = Date.now();
+    session.lastSpoken = { text: translated, language: target, endedAt };
+    const cooldown = !speechOutcome.played ? 350 : (speechOutcome.mode === 'system' ? 720 : 500);
+    session.cooldownUntil = endedAt + cooldown;
+    display('working', speechOutcome.played ? 'Ready for the next turn' : 'Voice playback unavailable',
+      speechOutcome.played ? 'Listening resumes now.' : 'Read the translation below. Listening resumes shortly.');
+    session.timer = setTimeout(() => listen(session), cooldown);
   } catch (error) {
     if (current !== session) return;
     console.error(error);
@@ -941,7 +1010,7 @@ async function start() {
     }
 
     if (window.speechSynthesis) {
-      const unlock = new SpeechSynthesisUtterance('Ready');
+      const unlock = new SpeechSynthesisUtterance('');
       unlock.volume = 0;
       speechSynthesis.speak(unlock);
     }
@@ -1053,8 +1122,7 @@ voiceSampleBtn?.addEventListener('click', async () => {
   const sampleText = sampleLang === 'es'
     ? '¡Hola! ¿En qué te puedo ayudar hoy?'
     : 'Hi there, how can I help you today?';
-  await replayTurnAudio(voiceSampleBtn, voiceSampleLabel, sampleText, sampleLang);
-  if (voiceSampleLabel) voiceSampleLabel.textContent = 'Sample';
+  await replayTurnAudio(voiceSampleBtn, voiceSampleLabel, sampleText, sampleLang, 'Sample');
 });
 
 const SEG_ORDER = ['auto', 'es', 'en'];
@@ -1098,6 +1166,7 @@ mic.addEventListener('click', () => {
     return;
   }
   if (current?.finishSpeech) {
+    current.speechSkipped = true;
     window.speechSynthesis?.cancel();
     current.finishSpeech(true);
   }

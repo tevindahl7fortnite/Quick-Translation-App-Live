@@ -2,6 +2,8 @@
 // both mid-utterance and as an immediate follow-up turn, while preserving contrastive negations
 // such as "I paid fifteen dollars, not fifty."
 
+import { collapseRepeatedPhrases } from './echo-guard.js';
+
 const WORD_NUMBERS_EN = new Set([
   'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
   'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen',
@@ -20,9 +22,24 @@ const COLORS_EN = new Set(['red', 'blue', 'black', 'white', 'green', 'yellow', '
 const COLORS_ES = new Set(['rojo', 'roja', 'azul', 'negro', 'negra', 'blanco', 'blanca', 'verde', 'amarillo', 'amarilla', 'rosa', 'morado', 'morada', 'gris', 'cafe', 'marron', 'beige']);
 const ACTIONS_EN = new Set(['return', 'exchange', 'refund', 'buy', 'keep', 'try', 'pay', 'cancel']);
 const ACTIONS_ES = new Set(['devolver', 'cambiar', 'cambiarlo', 'cambiarla', 'devolverlo', 'devolverla', 'comprar', 'llevar', 'probar', 'pagar', 'cancelar']);
-const UNITS_EN = new Set(['dollar', 'dollars', 'cent', 'cents', 'bag', 'bags', 'size', 'shirt', 'shirts', 'pair', 'pairs', 'item', 'items', 'percent']);
-const UNITS_ES = new Set(['dolar', 'dolares', 'centavo', 'centavos', 'bolsa', 'bolsas', 'talla', 'camisa', 'camisas', 'par', 'pares', 'articulo', 'articulos', 'porciento']);
+const PAYMENT_EN = new Set(['cash', 'card', 'credit', 'debit']);
+const PAYMENT_ES = new Set(['efectivo', 'tarjeta', 'credito', 'debito']);
+const UNITS_EN = new Set([
+  'dollar', 'dollars', 'peso', 'pesos', 'euro', 'euros', 'cent', 'cents',
+  'bag', 'bags', 'size', 'shirt', 'shirts', 'jacket', 'dress', 'shoe', 'shoes',
+  'pair', 'pairs', 'item', 'items', 'ticket', 'tickets', 'minute', 'minutes',
+  'person', 'people', 'table', 'tables', 'bottle', 'bottles', 'percent',
+]);
+const UNITS_ES = new Set([
+  'dolar', 'dolares', 'peso', 'pesos', 'euro', 'euros', 'centavo', 'centavos',
+  'bolsa', 'bolsas', 'talla', 'camisa', 'camisas', 'chamarra', 'vestido', 'zapato', 'zapatos',
+  'par', 'pares', 'articulo', 'articulos', 'boleto', 'boletos', 'minuto', 'minutos',
+  'persona', 'personas', 'mesa', 'mesas', 'botella', 'botellas', 'porciento',
+]);
 
+const BARE_OPENER = /^(?:hola|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|disculp[ae]|perd[oó]n|espera|bueno|oye|oiga|este|pues|hi|hello|hey|sorry|wait|excuse\s+me|pardon|pardon\s+me|well|oh|ah|yes|yeah|no|s[ií]|okay|ok)$/iu;
+const LITERAL_WAIT_TAIL = /^(?:a\s+(?:minute|second|moment|bit|sec)|for\s+(?:me|us|it|them)|here\b|un\s+(?:momento|segundo|minuto|ratito|poco)|tantito\b|aqu[ií]\b)/iu;
+const ES_NEGATED_VERB = /^(?:tengo|tiene|tienen|quiero|quiere|puedo|puede|pueden|s[eé]\b|sabe|hablo|habla|entiendo|hay\b|es\b|son\b|est[aá]\b|est[aá]n\b|acepta|aceptan|funciona|sirve|importa|creo|necesito)/iu;
 const CLAUSE_START_EN = /^(?:i|i'm|i'll|i'd|i've|we|we're|you|you're|can|could|would|do|does|did|where|where's|what|what's|how|please|give|let's|it's|that's|this|there's|my|your)\b/iu;
 const CLAUSE_START_ES = /^(?:¿|quiero|puedo|puede|necesito|busco|dame|deme|me|donde|dónde|cuanto|cuánto|como|cómo|tiene|tienen|hay|es|son|esta|está|pague|pagué|disculpe|por\s+favor|solo)\b/iu;
 
@@ -93,6 +110,7 @@ function tokenCategory(raw, language) {
   if ((language === 'es' ? SIZES_ES : SIZES_EN).has(w)) return 'size';
   if ((language === 'es' ? COLORS_ES : COLORS_EN).has(w)) return 'color';
   if ((language === 'es' ? ACTIONS_ES : ACTIONS_EN).has(w)) return 'action';
+  if ((language === 'es' ? PAYMENT_ES : PAYMENT_EN).has(w)) return 'payment';
   return null;
 }
 
@@ -130,9 +148,14 @@ function formatSentence(text, leftOriginal, rightOriginal, language, isFullRepla
 
 function spliceRepair(leftRaw, rightRaw, language) {
   const leftClean = stripTrailingPunct(leftRaw);
-  const rightClean = rightRaw.replace(/^[\s,;.:—–-]+/u, '').trim();
-  if (!rightClean) return leftRaw.trim();
-  if (!leftClean) return formatSentence(rightClean, '', rightClean, language, true);
+  const fullRightClean = rightRaw.replace(/^[\s,;.:—–-]+/u, '').trim();
+  if (!fullRightClean) return leftRaw.trim();
+  if (!leftClean) return formatSentence(fullRightClean, '', fullRightClean, language, true);
+
+  // Separate any subsequent sentences in rightRaw so unit preservation only applies to the repaired sentence.
+  const rightSplit = fullRightClean.match(/^([^.!?]+[.!?])(\s+[\s\S]+)$/u);
+  const rightClean = rightSplit ? rightSplit[1].trim() : fullRightClean;
+  const trailingSentences = rightSplit ? ' ' + rightSplit[2].trim() : '';
 
   // If left has multiple sentences, only repair the final sentence unless full restart.
   const sentenceSplit = leftRaw.trim().match(/^([\s\S]*?[.!?]\s+)([^.!?]+[.!?]?)$/u);
@@ -146,17 +169,25 @@ function spliceRepair(leftRaw, rightRaw, language) {
 
   // 1. If the correction is itself a complete clause, replace the active clause directly.
   if (rightWords.length >= 2 && clauseStart.test(rightClean)) {
-    return priorSentences + formatSentence(rightClean, activeLeftRaw, rightClean, language, true);
+    return priorSentences + formatSentence(rightClean, activeLeftRaw, rightClean, language, true) + trailingSentences;
   }
 
-  // 2. Leading anchor-word alignment (e.g. "I want a medium" + "a large" -> "I want a large").
+  // 2. Leading anchor-word alignment (e.g. "I want a medium" + "a large" -> "I want a large",
+  //    preserving trailing noun unit in "I would like a medium shirt" + "a large" -> "I would like a large shirt").
   const firstRightNorm = normWord(rightWords[0]);
   if (firstRightNorm) {
     const searchStart = Math.max(0, leftWords.length - 6);
     for (let i = leftWords.length - 1; i >= searchStart; i--) {
       if (normWord(leftWords[i]) === firstRightNorm) {
-        const merged = [...leftWords.slice(0, i), ...rightWords].join(' ');
-        return priorSentences + formatSentence(merged, activeLeftRaw, rightClean, language);
+        const afterSpan = leftWords.slice(i + rightWords.length);
+        const preserveUnit = afterSpan.length === 1
+          && isUnitToken(afterSpan[0], language)
+          && !isUnitToken(rightWords[rightWords.length - 1], language);
+        const cleanRight = preserveUnit
+          ? rightWords.map((w, idx) => idx === rightWords.length - 1 ? stripTrailingPunct(w) : w)
+          : rightWords;
+        const merged = [...leftWords.slice(0, i), ...cleanRight, ...(preserveUnit ? afterSpan : [])].join(' ');
+        return priorSentences + formatSentence(merged, activeLeftRaw, rightClean, language) + trailingSentences;
       }
     }
   }
@@ -167,7 +198,7 @@ function spliceRepair(leftRaw, rightRaw, language) {
   if (rightWords.length >= 2 && lastLeftNorm && lastLeftNorm === lastRightNorm) {
     const cut = Math.max(0, leftWords.length - rightWords.length);
     const merged = [...leftWords.slice(0, cut), ...rightWords].join(' ');
-    return priorSentences + formatSentence(merged, activeLeftRaw, rightClean, language);
+    return priorSentences + formatSentence(merged, activeLeftRaw, rightClean, language) + trailingSentences;
   }
 
   // 4. Semantic category slot replacement (numbers, sizes, colors, retail actions).
@@ -184,7 +215,7 @@ function spliceRepair(leftRaw, rightRaw, language) {
           ? rightWords.map((w, idx) => idx === rightWords.length - 1 ? stripTrailingPunct(w) : w)
           : rightWords;
         const merged = [...leftWords.slice(0, i), ...cleanRightWords, ...suffix].join(' ');
-        return priorSentences + formatSentence(merged, activeLeftRaw, rightClean, language);
+        return priorSentences + formatSentence(merged, activeLeftRaw, rightClean, language) + trailingSentences;
       }
     }
   }
@@ -193,7 +224,7 @@ function spliceRepair(leftRaw, rightRaw, language) {
   const replaceCount = Math.min(rightWords.length, Math.max(1, leftWords.length - 1));
   const keepCount = Math.max(0, leftWords.length - replaceCount);
   const merged = [...leftWords.slice(0, keepCount), ...rightWords].join(' ');
-  return priorSentences + formatSentence(merged, activeLeftRaw, rightClean, language);
+  return priorSentences + formatSentence(merged, activeLeftRaw, rightClean, language) + trailingSentences;
 }
 
 /**
@@ -232,7 +263,19 @@ export function applySelfCorrection(text, language = 'en') {
     while ((hit = repairRe.exec(current)) !== null) {
       const left = current.slice(0, hit.index);
       const right = current.slice(hit.index + hit[0].length).trim();
-      if (!left.trim() || !right) continue;
+      const leftStripped = stripTrailingPunct(left);
+      if (!leftStripped || !right) continue;
+      // Do not treat greetings/interjections ("No, wait a minute", "Disculpe, perdón, no tengo...") as a reparandum
+      if (BARE_OPENER.test(leftStripped)) continue;
+      if (/\b(?:wait|espera)\b/iu.test(hit[0]) && LITERAL_WAIT_TAIL.test(right)) continue;
+      // Preserve Spanish "no + verb" negation ("Quiero pagar, perdón, no tengo efectivo") when no comma separates "no" and verb
+      if (
+        language === 'es'
+        && /\bno\s+$/iu.test(hit[0])
+        && ES_NEGATED_VERB.test(right)
+      ) {
+        continue;
+      }
       if (
         language === 'es'
         && /^\s+digo\b/iu.test(hit[0])
@@ -255,6 +298,9 @@ export function applySelfCorrection(text, language = 'en') {
     if (!applied) break;
   }
 
+  if (corrected) {
+    current = collapseRepeatedPhrases(current);
+  }
   return { text: current, corrected, raw };
 }
 
@@ -270,11 +316,26 @@ export function applyFollowUpCorrection(previousText, currentText, language = 'e
 
   const primaryRe = language === 'es' ? FOLLOWUP_ES : FOLLOWUP_EN;
   const altRe = language === 'es' ? FOLLOWUP_ES_ALT : FOLLOWUP_EN_ALT;
-  const hit = curr.match(primaryRe) ?? curr.match(altRe);
+  const primaryHit = curr.match(primaryRe);
+  const altHit = primaryHit ? null : curr.match(altRe);
+  const hit = primaryHit ?? altHit;
   if (!hit) return null;
 
   const replacement = hit[1]?.trim();
   if (!replacement || !/[\p{L}\p{N}]/u.test(replacement)) return null;
+
+  // Bare polite "Sorry, ..." / "Perdón, ..." (without "no", "wait", "I mean", "digo") is frequently
+  // a polite new question ("Sorry, where is the restroom?" / "Perdón, ¿dónde está el baño?").
+  // Only treat bare "Sorry, <slot>" as a repair when replacement is a short non-clausal slot fragment
+  // and the previous turn wasn't a standalone greeting/thanks.
+  if (altHit && /^(?:sorry|perd[oó]n)\s*,/iu.test(curr)) {
+    const clauseStart = language === 'es' ? CLAUSE_START_ES : CLAUSE_START_EN;
+    const prevBareGreeting = /^(?:gracias|muchas gracias|de nada|thank you|thanks|you're welcome|hola|hello|hi|yes|sí|no|ok|okay)[.!?]*$/iu.test(prev);
+    const repWords = replacement.split(/\s+/u);
+    if (prevBareGreeting || replacement.endsWith('?') || clauseStart.test(replacement) || repWords.length > 3) {
+      return null;
+    }
+  }
 
   // Full restart follow-up ("Never mind, I want a refund." / "Olvídalo, me llevo la azul.")
   if (/^(?:never\s*mind|scratch\s+that|forget\s+that|olv[ií]dalo)\b/iu.test(curr)) {
