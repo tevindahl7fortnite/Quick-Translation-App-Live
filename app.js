@@ -24,6 +24,24 @@ const langSegments = document.querySelector('#lang-segments');
 const languageSelect = document.querySelector('#spoken-language');
 const clearTurnsBtn = document.querySelector('#clear-turns');
 const counterToggle = document.querySelector('#counter-toggle');
+const splitSettingToggle = document.querySelector('#split-setting-toggle');
+const splitStage = document.querySelector('#split-stage');
+const splitTop = document.querySelector('#split-top');
+const splitTopStatus = document.querySelector('#split-top-status');
+const splitTopPrimary = document.querySelector('#split-top-primary');
+const splitTopSecondary = document.querySelector('#split-top-secondary');
+const splitTopReplay = document.querySelector('#split-top-replay');
+const splitTopReplayLabel = document.querySelector('#split-top-replay-label');
+const splitBottom = document.querySelector('#split-bottom');
+const splitBottomStatus = document.querySelector('#split-bottom-status');
+const splitBottomPrimary = document.querySelector('#split-bottom-primary');
+const splitBottomSecondary = document.querySelector('#split-bottom-secondary');
+const splitBottomReplay = document.querySelector('#split-bottom-replay');
+const splitBottomReplayLabel = document.querySelector('#split-bottom-replay-label');
+const splitCenterBtn = document.querySelector('#split-center-btn');
+const splitCenterLabel = document.querySelector('#split-center-label');
+const splitSkipBtn = document.querySelector('#split-skip');
+const splitExitBtn = document.querySelector('#split-exit');
 const customerCard = document.querySelector('#customer-card');
 const customerStatus = document.querySelector('#customer-status');
 const customerText = document.querySelector('#customer-text');
@@ -62,19 +80,58 @@ let backgroundPreloadStarted = false;
 let activeReplay;
 let idleReplayContext;
 let wakeLockSentinel;
-let counterViewEnabled = false;
+let splitModeEnabled = false;
 let chimeEnabled = true;
+let latestTopEs = ''; // Latest English -> Español translation (shown on Top 180° pane)
+let latestBottomEn = ''; // Latest Español -> English translation (shown on Bottom 0° pane)
 const bestSystemVoices = new Map();
 
 try {
-  counterViewEnabled = localStorage.getItem('easy-translater-counter') === 'true';
+  splitModeEnabled = localStorage.getItem('easy-translater-split') === 'true';
   const storedChime = localStorage.getItem('easy-translater-chime');
   if (storedChime !== null) chimeEnabled = storedChime !== 'false';
 } catch {}
 
-function syncCounterToggleUi() {
-  if (counterToggle) counterToggle.setAttribute('aria-pressed', String(counterViewEnabled));
-  if (customerCard) customerCard.hidden = !counterViewEnabled;
+function setSplitMode(enabled) {
+  splitModeEnabled = Boolean(enabled);
+  try { localStorage.setItem('easy-translater-split', String(splitModeEnabled)); } catch {}
+  document.body.dataset.split = String(splitModeEnabled);
+  if (splitStage) splitStage.hidden = !splitModeEnabled;
+  if (counterToggle) counterToggle.setAttribute('aria-pressed', String(splitModeEnabled));
+  if (splitSettingToggle) {
+    splitSettingToggle.setAttribute('aria-pressed', String(splitModeEnabled));
+    splitSettingToggle.textContent = splitModeEnabled ? 'Split: On' : 'Open split';
+  }
+}
+
+function setSplitTopPane({ state, statusText, primary, placeholder = false, secondary = '' }) {
+  if (!splitTop) return;
+  if (state) splitTop.dataset.state = state;
+  if (statusText !== undefined && splitTopStatus) splitTopStatus.textContent = statusText;
+  if (primary !== undefined && splitTopPrimary) {
+    splitTopPrimary.textContent = primary;
+    splitTopPrimary.dataset.placeholder = String(Boolean(placeholder));
+  }
+  if (splitTopSecondary) {
+    splitTopSecondary.textContent = secondary;
+    splitTopSecondary.hidden = !secondary;
+  }
+  if (splitTopReplay) splitTopReplay.hidden = !latestTopEs;
+}
+
+function setSplitBottomPane({ state, statusText, primary, placeholder = false, secondary = '' }) {
+  if (!splitBottom) return;
+  if (state) splitBottom.dataset.state = state;
+  if (statusText !== undefined && splitBottomStatus) splitBottomStatus.textContent = statusText;
+  if (primary !== undefined && splitBottomPrimary) {
+    splitBottomPrimary.textContent = primary;
+    splitBottomPrimary.dataset.placeholder = String(Boolean(placeholder));
+  }
+  if (splitBottomSecondary) {
+    splitBottomSecondary.textContent = secondary;
+    splitBottomSecondary.hidden = !secondary;
+  }
+  if (splitBottomReplay) splitBottomReplay.hidden = !latestBottomEn;
 }
 
 function syncChimeUi() {
@@ -211,12 +268,15 @@ function expectedReplyLanguage(session) {
 }
 
 function resetAudioVisual() {
-  mic.style.setProperty('--voice-level', '0');
-  mic.style.setProperty('--b0', '0.26');
-  mic.style.setProperty('--b1', '0.34');
-  mic.style.setProperty('--b2', '0.42');
-  mic.style.setProperty('--b3', '0.34');
-  mic.style.setProperty('--b4', '0.26');
+  for (const el of [mic, splitCenterBtn]) {
+    if (!el) continue;
+    el.style.setProperty('--voice-level', '0');
+    el.style.setProperty('--b0', '0.26');
+    el.style.setProperty('--b1', '0.34');
+    el.style.setProperty('--b2', '0.42');
+    el.style.setProperty('--b3', '0.34');
+    el.style.setProperty('--b4', '0.26');
+  }
 }
 
 function pushAudioLevel(session, rawLevel = 0) {
@@ -232,19 +292,41 @@ function pushAudioLevel(session, rawLevel = 0) {
   session.rafId = requestAnimationFrame(() => {
     session.rafId = 0;
     if (current !== session) return;
-    const lv = session.smoothLevel ?? 0;
-    mic.style.setProperty('--voice-level', lv.toFixed(3));
+    const lv = (session.smoothLevel ?? 0).toFixed(3);
     const h = session.barHistory;
-    mic.style.setProperty('--b0', (0.22 + h[0] * 0.58).toFixed(3));
-    mic.style.setProperty('--b1', (0.26 + h[2] * 0.72).toFixed(3));
-    mic.style.setProperty('--b2', (0.30 + h[4] * 0.78).toFixed(3));
-    mic.style.setProperty('--b3', (0.26 + h[3] * 0.70).toFixed(3));
-    mic.style.setProperty('--b4', (0.22 + h[1] * 0.56).toFixed(3));
+    const b0 = (0.22 + h[0] * 0.58).toFixed(3);
+    const b1 = (0.26 + h[2] * 0.72).toFixed(3);
+    const b2 = (0.30 + h[4] * 0.78).toFixed(3);
+    const b3 = (0.26 + h[3] * 0.70).toFixed(3);
+    const b4 = (0.22 + h[1] * 0.56).toFixed(3);
+    for (const el of [mic, splitCenterBtn]) {
+      if (!el) continue;
+      el.style.setProperty('--voice-level', lv);
+      el.style.setProperty('--b0', b0);
+      el.style.setProperty('--b1', b1);
+      el.style.setProperty('--b2', b2);
+      el.style.setProperty('--b3', b3);
+      el.style.setProperty('--b4', b4);
+    }
   });
 }
 
 function display(phase, title, help) {
   mic.dataset.phase = phase;
+  if (splitCenterBtn) {
+    splitCenterBtn.dataset.phase = phase;
+    splitCenterBtn.dataset.active = String(phase !== 'idle');
+    if (splitCenterLabel) {
+      splitCenterLabel.textContent = phase === 'idle' ? 'Translate'
+        : phase === 'listening' ? 'Listening · Stop'
+        : phase === 'recording' ? 'Listening…'
+        : phase === 'working' ? 'Translating…'
+        : 'Speaking · Stop';
+    }
+  }
+  if (splitSkipBtn) {
+    splitSkipBtn.hidden = phase !== 'speaking';
+  }
   if (phase !== 'recording' && phase !== 'listening') resetAudioVisual();
   if (status.textContent !== title) status.textContent = title;
   if (instruction.textContent !== help) instruction.textContent = help;
@@ -335,6 +417,20 @@ function close(session, title = 'Ready at the counter', help = 'Set phone on the
   setDirection(languageSelect.value === 'auto' ? undefined : languageSelect.value);
   resetLiveCard();
   updateCustomerCard('idle', 'Español ↔ English', 'Un momento · Ready to translate', 'es');
+  setSplitTopPane({
+    state: 'idle',
+    statusText: 'Listo',
+    primary: latestTopEs || 'Traducción en español aparecerá aquí',
+    placeholder: !latestTopEs,
+    secondary: '',
+  });
+  setSplitBottomPane({
+    state: 'idle',
+    statusText: 'Ready',
+    primary: latestBottomEn || 'English translation appears here',
+    placeholder: !latestBottomEn,
+    secondary: '',
+  });
   display('idle', title, help);
 }
 
@@ -376,12 +472,40 @@ function listen(session, { playReadyChime = false } = {}) {
   if (fixedLang === 'es') {
     display('listening', 'Habla ahora · Español', 'Listening for Español · Live translation streams automatically.');
     updateCustomerCard('your-turn', 'Tu turno · Español', 'Habla ahora', 'es');
+    setSplitTopPane({
+      state: 'your-turn',
+      statusText: 'Habla ahora · Español',
+      primary: latestTopEs || 'Habla en español ahora',
+      placeholder: !latestTopEs,
+      secondary: '',
+    });
+    setSplitBottomPane({
+      state: 'ready',
+      statusText: 'Waiting for Español…',
+      primary: latestBottomEn || 'English translation appears here',
+      placeholder: !latestBottomEn,
+      secondary: '',
+    });
   } else if (fixedLang === 'en') {
     display('listening', 'Speak now · English', 'Listening for English · Live translation streams automatically.');
     updateCustomerCard('waiting', 'English → Español', session.lastTurn?.translated || 'Escuchando en inglés…', 'es');
+    setSplitTopPane({
+      state: 'ready',
+      statusText: 'Esperando inglés…',
+      primary: latestTopEs || 'Traducción en español aparecerá aquí',
+      placeholder: !latestTopEs,
+      secondary: '',
+    });
+    setSplitBottomPane({
+      state: 'your-turn',
+      statusText: 'Speak now · English',
+      primary: latestBottomEn || 'Speak in English now',
+      placeholder: !latestBottomEn,
+      secondary: '',
+    });
   } else if (session.lastTurn && Date.now() - session.lastTurn.at <= REPLY_CONTINUITY_MS) {
     if (session.lastTurn.language === 'en') {
-      // Employee just spoke English -> Spanish played -> naturally cue Spanish reply (while still accepting either!)
+      // Employee just spoke English -> Spanish played -> cue Customer on Top (180°) while keeping their Spanish message visible!
       display('listening', 'Habla ahora · Speak now', 'Customer can reply in Español (or keep speaking English).');
       updateCustomerCard(
         'your-turn',
@@ -389,8 +513,22 @@ function listen(session, { playReadyChime = false } = {}) {
         session.lastTurn.translated || 'Puedes hablar en español',
         'es',
       );
+      setSplitTopPane({
+        state: 'your-turn',
+        statusText: 'Tu turno · Habla ahora',
+        primary: latestTopEs || 'Puedes hablar en español',
+        placeholder: false,
+        secondary: '',
+      });
+      setSplitBottomPane({
+        state: 'ready',
+        statusText: 'Listening for reply…',
+        primary: latestBottomEn || 'English translation appears here',
+        placeholder: !latestBottomEn,
+        secondary: `You said: ${session.lastTurn.text}`,
+      });
     } else {
-      // Customer just spoke Spanish -> English played -> naturally cue English reply (while still accepting either!)
+      // Customer just spoke Spanish -> English played -> cue Employee on Bottom (0°) while keeping English translation visible!
       display('listening', 'Speak now · Habla ahora', 'Your turn to reply in English (or customer can continue).');
       updateCustomerCard(
         'ready',
@@ -398,10 +536,38 @@ function listen(session, { playReadyChime = false } = {}) {
         'Un momento · Replying in English…',
         'es',
       );
+      setSplitTopPane({
+        state: 'ready',
+        statusText: 'Escuchando respuesta…',
+        primary: latestTopEs || 'Un momento…',
+        placeholder: !latestTopEs,
+        secondary: `Dijiste: ${session.lastTurn.text}`,
+      });
+      setSplitBottomPane({
+        state: 'your-turn',
+        statusText: 'Your turn · Speak now',
+        primary: latestBottomEn || 'You can reply in English',
+        placeholder: false,
+        secondary: '',
+      });
     }
   } else {
     display('listening', 'Speak now · Habla ahora', 'Either person can talk — English & Español switch automatically.');
     updateCustomerCard('ready', 'Español · English', 'Habla ahora · Speak now', 'es');
+    setSplitTopPane({
+      state: 'ready',
+      statusText: 'Habla en español',
+      primary: latestTopEs || 'Habla ahora en español',
+      placeholder: !latestTopEs,
+      secondary: '',
+    });
+    setSplitBottomPane({
+      state: 'ready',
+      statusText: 'Speak in English',
+      primary: latestBottomEn || 'Speak now in English',
+      placeholder: !latestBottomEn,
+      secondary: '',
+    });
   }
 }
 
@@ -548,7 +714,22 @@ function scheduleLiveTranslation(session, text, language, { isPartial = false } 
       captionTranslation.textContent = translated;
       liveTranslationBlock.hidden = false;
       if (req.target === 'es') {
+        // English -> Español ALWAYS streams onto the Top (180° customer) half
         updateCustomerCard('speaking', 'Traducción en vivo · Español', translated, 'es');
+        setSplitTopPane({
+          state: 'live',
+          statusText: 'Traduciendo · Español',
+          primary: translated,
+          placeholder: false,
+        });
+      } else {
+        // Español -> English ALWAYS streams onto the Bottom (0° employee) half
+        setSplitBottomPane({
+          state: 'live',
+          statusText: 'Translating · English',
+          primary: translated,
+          placeholder: false,
+        });
       }
       if (changedEarlier) pulseRevised(liveTranslationBlock);
     } finally {
@@ -614,6 +795,17 @@ function showCaption(session, rawText, language, { isPartial = false } = {}) {
   setDirection(language);
   if (language === 'es') {
     updateCustomerCard('ready', 'Escuchando · Español', text, 'es');
+    setSplitTopPane({
+      state: 'ready',
+      statusText: 'Escuchando · Español',
+      secondary: `Escuchando: ${text}`,
+    });
+  } else {
+    setSplitBottomPane({
+      state: 'ready',
+      statusText: 'Hearing · English',
+      secondary: `Hearing: ${text}`,
+    });
   }
   if (corrected || revisedEarlier) pulseRevised(captionText);
   scheduleLiveTranslation(session, text, language, { isPartial });
@@ -1073,6 +1265,37 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
       turnElement = addToTranscript(text, language, translated, target, corrected);
     }
     session.lastTurn = { text, language, translated, target, at: Date.now(), element: turnElement };
+    if (target === 'es') {
+      // English -> Español goes on the Top (180° customer) half
+      latestTopEs = translated;
+      setSplitTopPane({
+        state: 'speaking',
+        statusText: 'Español · Hablando…',
+        primary: translated,
+        placeholder: false,
+        secondary: '',
+      });
+      setSplitBottomPane({
+        state: 'ready',
+        statusText: 'Translated to Español',
+        secondary: `You said: ${text}`,
+      });
+    } else {
+      // Español -> English goes on the Bottom (0° employee) half
+      latestBottomEn = translated;
+      setSplitBottomPane({
+        state: 'speaking',
+        statusText: 'English · Speaking…',
+        primary: translated,
+        placeholder: false,
+        secondary: '',
+      });
+      setSplitTopPane({
+        state: 'ready',
+        statusText: 'Traducido al inglés',
+        secondary: `Dijiste: ${text}`,
+      });
+    }
 
     display('speaking', 'Speaking ' + names[target] + '…', 'Tap the orb to skip · Next person can speak right after.');
     updateCustomerCard(
@@ -1191,7 +1414,7 @@ async function start() {
 }
 
 setupOffline({ canAutoReload: () => !current && !activeReplay });
-syncCounterToggleUi();
+setSplitMode(splitModeEnabled);
 syncChimeUi();
 refreshSystemVoiceCache();
 window.speechSynthesis?.addEventListener?.('voiceschanged', refreshSystemVoiceCache);
@@ -1290,9 +1513,54 @@ function applySpokenLanguageMode(mode) {
 }
 
 counterToggle?.addEventListener('click', () => {
-  counterViewEnabled = !counterViewEnabled;
-  try { localStorage.setItem('easy-translater-counter', String(counterViewEnabled)); } catch {}
-  syncCounterToggleUi();
+  setSplitMode(!splitModeEnabled);
+});
+
+splitSettingToggle?.addEventListener('click', () => {
+  setSplitMode(!splitModeEnabled);
+});
+
+splitExitBtn?.addEventListener('click', () => {
+  setSplitMode(false);
+});
+
+splitCenterBtn?.addEventListener('click', () => {
+  if (activeReplay) {
+    stopActiveReplay();
+    return;
+  }
+  if (current) close(current);
+  else void start();
+});
+
+splitSkipBtn?.addEventListener('click', () => {
+  if (activeReplay) {
+    stopActiveReplay();
+    return;
+  }
+  if (current?.finishSpeech) {
+    current.speechSkipped = true;
+    window.speechSynthesis?.cancel();
+    current.finishSpeech(true);
+  }
+});
+
+splitTopReplay?.addEventListener('click', () => {
+  if (!latestTopEs) return;
+  if (activeReplay?.btn === splitTopReplay) {
+    stopActiveReplay();
+    return;
+  }
+  void replayTurnAudio(splitTopReplay, splitTopReplayLabel, latestTopEs, 'es', 'Repetir');
+});
+
+splitBottomReplay?.addEventListener('click', () => {
+  if (!latestBottomEn) return;
+  if (activeReplay?.btn === splitBottomReplay) {
+    stopActiveReplay();
+    return;
+  }
+  void replayTurnAudio(splitBottomReplay, splitBottomReplayLabel, latestBottomEn, 'en', 'Replay');
 });
 
 chimeToggle?.addEventListener('click', () => {
@@ -1314,7 +1582,23 @@ clearTurnsBtn?.addEventListener('click', () => {
   stopActiveReplay();
   turns.replaceChildren();
   transcript.hidden = true;
+  latestTopEs = '';
+  latestBottomEn = '';
   if (current) current.lastTurn = undefined;
+  setSplitTopPane({
+    state: current?.listening ? 'ready' : 'idle',
+    statusText: current?.listening ? 'Habla en español' : 'Listo',
+    primary: 'Traducción en español aparecerá aquí',
+    placeholder: true,
+    secondary: '',
+  });
+  setSplitBottomPane({
+    state: current?.listening ? 'ready' : 'idle',
+    statusText: current?.listening ? 'Speak in English' : 'Ready',
+    primary: 'English translation appears here',
+    placeholder: true,
+    secondary: '',
+  });
 });
 
 mic.addEventListener('click', () => {

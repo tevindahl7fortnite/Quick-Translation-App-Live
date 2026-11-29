@@ -17,20 +17,86 @@
 </head>
 <body>
   <main>
+    <section id="split-stage" class="split-stage" hidden aria-label="Split-screen counter translation">
+      <div id="split-top" class="split-pane split-top" data-state="idle">
+        <div class="split-pane-inner">
+          <div class="split-pane-bar">
+            <div class="split-pane-meta">
+              <span class="split-lang-tag">English → Español</span>
+              <span class="split-state-wrap"><i class="customer-dot" aria-hidden="true"></i><span id="split-top-status">Listo</span></span>
+            </div>
+            <button id="split-top-replay" type="button" class="replay-btn" hidden aria-label="Replay Spanish translation">
+              <svg class="replay-icon" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M4.2 2.8a1 1 0 0 1 1.52-.85l7.2 4.5a1 1 0 0 1 0 1.7l-7.2 4.5A1 1 0 0 1 4.2 11.8V2.8Z"/>
+              </svg>
+              <span class="mini-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span id="split-top-replay-label">Repetir</span>
+            </button>
+          </div>
+          <div class="split-pane-content">
+            <p id="split-top-primary" class="split-primary" data-placeholder="true" lang="es">Traducción en español aparecerá aquí</p>
+            <p id="split-top-secondary" class="split-secondary" lang="es" hidden></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="split-center-rail" role="toolbar" aria-label="Split-screen controls">
+        <div class="split-rail-line" aria-hidden="true"></div>
+        <div class="split-side-slot split-slot-left">
+          <button id="split-skip" type="button" class="split-mini-pill" hidden>Skip</button>
+        </div>
+        <button id="split-center-btn" type="button" class="split-center-btn" data-phase="idle" data-active="false">
+          <span class="split-btn-ring" aria-hidden="true"></span>
+          <svg class="split-btn-mic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3"/>
+            <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>
+          </svg>
+          <span class="split-btn-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <span id="split-center-label" class="split-btn-label">Translate</span>
+        </button>
+        <div class="split-side-slot split-slot-right">
+          <button id="split-exit" type="button" class="split-mini-pill" title="Return to single view">Exit split</button>
+        </div>
+      </div>
+
+      <div id="split-bottom" class="split-pane split-bottom" data-state="idle">
+        <div class="split-pane-inner">
+          <div class="split-pane-bar">
+            <div class="split-pane-meta">
+              <span class="split-lang-tag">Español → English</span>
+              <span class="split-state-wrap"><i class="customer-dot" aria-hidden="true"></i><span id="split-bottom-status">Ready</span></span>
+            </div>
+            <button id="split-bottom-replay" type="button" class="replay-btn" hidden aria-label="Replay English translation">
+              <svg class="replay-icon" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M4.2 2.8a1 1 0 0 1 1.52-.85l7.2 4.5a1 1 0 0 1 0 1.7l-7.2 4.5A1 1 0 0 1 4.2 11.8V2.8Z"/>
+              </svg>
+              <span class="mini-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span id="split-bottom-replay-label">Replay</span>
+            </button>
+          </div>
+          <div class="split-pane-content">
+            <p id="split-bottom-primary" class="split-primary" data-placeholder="true" lang="en">English translation appears here</p>
+            <p id="split-bottom-secondary" class="split-secondary" lang="en" hidden></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="customer-card" class="customer-card" data-state="idle" hidden aria-label="Customer across-counter display">
       <div class="customer-card-inner">
         <p class="customer-label"><i class="customer-dot" aria-hidden="true"></i><span id="customer-status">Español ↔ English</span></p>
         <p id="customer-text" lang="es">Un momento · Ready to translate</p>
       </div>
     </section>
-    <header>
+    <header class="std-view">
       <div class="brand" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
       <div class="header-pills">
-        <button id="counter-toggle" type="button" class="counter-pill" aria-pressed="false" title="Show flipped display for person across the counter">
+        <button id="counter-toggle" type="button" class="counter-pill" aria-pressed="false" title="Open 50/50 flipped split-screen mode for counter or table">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M4 2.5v11M4 2.5 1.8 4.8M4 2.5l2.2 2.3M12 13.5v-11M12 13.5l-2.2-2.3M12 13.5l2.2-2.3"/>
+            <rect x="2" y="2" width="12" height="12" rx="3"/>
+            <path d="M2 8h12"/>
           </svg>
-          <span>Counter</span>
+          <span>Split screen</span>
         </button>
         <span id="mode-pill" class="mode-pill" data-ready="false">On-device</span>
         <div id="lang-flow" class="languages" data-direction="bi" aria-label="Translation direction">
@@ -43,7 +109,7 @@
         </div>
       </div>
     </header>
-    <section class="panel" aria-labelledby="title">
+    <section class="panel std-view" aria-labelledby="title">
       <h1 id="title">Easy Translater</h1>
       <div class="mic" id="mic" data-phase="idle" aria-hidden="true">
         <div class="ring-outer"></div>
@@ -76,19 +142,28 @@
         </div>
       </div>
     </section>
-    <section id="transcript" aria-labelledby="transcript-title" hidden>
+    <section id="transcript" class="std-view" aria-labelledby="transcript-title" hidden>
       <div class="transcript-header">
         <h2 id="transcript-title">Conversation</h2>
         <button id="clear-turns" type="button" class="clear-btn">Clear</button>
       </div>
       <ol id="turns"></ol>
     </section>
-    <details id="settings-drawer" class="settings-drawer">
+    <details id="settings-drawer" class="settings-drawer std-view">
       <summary class="settings-summary">
         <span>Options &amp; offline setup</span>
         <span id="drawer-summary" class="drawer-meta">Auto · Maya HD</span>
       </summary>
       <div class="settings-body">
+        <div class="setting-group split-setting-card">
+          <div class="setting-row-header">
+            <div>
+              <span class="setting-title">Split-screen counter mode</span>
+              <p class="setting-desc">Top half flipped 180° (English → Español) for customer · Bottom half (Español → English) for you.</p>
+            </div>
+            <button id="split-setting-toggle" type="button" class="chime-pill" aria-pressed="false">Open split</button>
+          </div>
+        </div>
         <div class="setting-group">
           <div class="setting-row-header">
             <span class="setting-title">Language mode</span>
