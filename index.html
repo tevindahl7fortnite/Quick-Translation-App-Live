@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0e1413">
+  <meta name="theme-color" content="#f5f9ff">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Easy Translater">
-  <meta name="description" content="Hands-free English and Spanish voice translation.">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Translater">
+  <meta name="description" content="Effortless English and Spanish counter voice translation.">
   <title>Easy Translater</title>
   <link rel="icon" type="image/png" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-180.png">
@@ -15,14 +15,48 @@
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
-<body>
+<body data-booting="true">
+  <!-- Expressive Start / Boot Splash Screen -->
+  <div id="boot-splash" class="boot-splash" aria-hidden="true">
+    <div class="boot-stage">
+      <div class="boot-halo boot-halo-1"></div>
+      <div class="boot-halo boot-halo-2"></div>
+      <span class="boot-pill boot-pill-left" lang="es">¡Hola!</span>
+      <span class="boot-pill boot-pill-right">Hello!</span>
+      <svg class="boot-logo" viewBox="0 0 140 140" fill="none">
+        <!-- Back sky-cyan reply bubble -->
+        <g class="boot-bubble-back">
+          <rect x="54" y="22" width="66" height="50" rx="22" fill="#38bdf8"/>
+          <path d="M98 68L114 84L112 64Z" fill="#38bdf8"/>
+          <circle class="boot-dot d1" cx="75" cy="47" r="4.2" fill="#ffffff"/>
+          <circle class="boot-dot d2" cx="88" cy="47" r="4.2" fill="#ffffff"/>
+          <circle class="boot-dot d3" cx="101" cy="47" r="4.2" fill="#ffffff"/>
+        </g>
+        <!-- Front electric-blue mascot bubble -->
+        <g class="boot-bubble-front">
+          <rect x="18" y="46" width="78" height="62" rx="27" fill="#0f5cff" stroke="#f5f9ff" stroke-width="5"/>
+          <path d="M36 103L22 121L50 105Z" fill="#0f5cff"/>
+          <g class="boot-eyes">
+            <rect x="41" y="67" width="8" height="14" rx="4" fill="#ffffff"/>
+            <rect x="65" y="67" width="8" height="14" rx="4" fill="#ffffff"/>
+          </g>
+          <path class="boot-smile" d="M46 88C50 94 64 94 68 88" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round"/>
+        </g>
+      </svg>
+      <p class="boot-title">Easy Translater</p>
+      <p class="boot-sub">English ↔ Español · Instant Voice</p>
+      <div class="boot-meter"><i></i></div>
+    </div>
+  </div>
+
   <main>
+    <!-- 50/50 Counter Split-Screen Mode (Top 180° ES, Center Button, Bottom 0° EN) -->
     <section id="split-stage" class="split-stage" hidden aria-label="Split-screen counter translation">
       <div id="split-top" class="split-pane split-top" data-state="idle">
         <div class="split-pane-inner">
           <div class="split-pane-bar">
             <div class="split-pane-meta">
-              <span class="split-lang-tag">English → Español</span>
+              <span class="split-lang-tag">Español</span>
               <span class="split-state-wrap"><i class="customer-dot" aria-hidden="true"></i><span id="split-top-status">Listo</span></span>
             </div>
             <button id="split-top-replay" type="button" class="replay-btn" hidden aria-label="Replay Spanish translation">
@@ -34,7 +68,7 @@
             </button>
           </div>
           <div class="split-pane-content">
-            <p id="split-top-primary" class="split-primary" data-placeholder="true" lang="es">Traducción en español aparecerá aquí</p>
+            <p id="split-top-primary" class="split-primary" data-placeholder="true" lang="es">Traducción en español aquí</p>
             <p id="split-top-secondary" class="split-secondary" lang="es" hidden></p>
           </div>
         </div>
@@ -47,7 +81,7 @@
         </div>
         <button id="split-center-btn" type="button" class="split-center-btn" data-phase="idle" data-active="false">
           <span class="split-btn-ring" aria-hidden="true"></span>
-          <svg class="split-btn-mic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg class="split-btn-mic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="9" y="3" width="6" height="11" rx="3"/>
             <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>
           </svg>
@@ -55,7 +89,7 @@
           <span id="split-center-label" class="split-btn-label">Translate</span>
         </button>
         <div class="split-side-slot split-slot-right">
-          <button id="split-exit" type="button" class="split-mini-pill" title="Return to single view">Exit split</button>
+          <button id="split-exit" type="button" class="split-mini-pill" title="Return to single view">Single view</button>
         </div>
       </div>
 
@@ -63,7 +97,7 @@
         <div class="split-pane-inner">
           <div class="split-pane-bar">
             <div class="split-pane-meta">
-              <span class="split-lang-tag">Español → English</span>
+              <span class="split-lang-tag">English</span>
               <span class="split-state-wrap"><i class="customer-dot" aria-hidden="true"></i><span id="split-bottom-status">Ready</span></span>
             </div>
             <button id="split-bottom-replay" type="button" class="replay-btn" hidden aria-label="Replay English translation">
@@ -75,99 +109,149 @@
             </button>
           </div>
           <div class="split-pane-content">
-            <p id="split-bottom-primary" class="split-primary" data-placeholder="true" lang="en">English translation appears here</p>
+            <p id="split-bottom-primary" class="split-primary" data-placeholder="true" lang="en">English translation here</p>
             <p id="split-bottom-secondary" class="split-secondary" lang="en" hidden></p>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="customer-card" class="customer-card" data-state="idle" hidden aria-label="Customer across-counter display">
+    <section id="customer-card" class="customer-card" data-state="idle" hidden aria-hidden="true">
       <div class="customer-card-inner">
         <p class="customer-label"><i class="customer-dot" aria-hidden="true"></i><span id="customer-status">Español ↔ English</span></p>
-        <p id="customer-text" lang="es">Un momento · Ready to translate</p>
+        <p id="customer-text" lang="es">Listo</p>
       </div>
     </section>
-    <header class="std-view">
-      <div class="brand" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-      <div class="header-pills">
-        <button id="counter-toggle" type="button" class="counter-pill" aria-pressed="false" title="Open 50/50 flipped split-screen mode for counter or table">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="2" y="2" width="12" height="12" rx="3"/>
-            <path d="M2 8h12"/>
+
+    <!-- Simplified Single-View Header -->
+    <header class="std-view app-enter-1">
+      <div class="brand-lockup">
+        <button id="brand-logo" type="button" class="brand" aria-label="Easy Translater mascot">
+          <svg viewBox="0 0 48 48" width="42" height="42" fill="none" aria-hidden="true">
+            <rect x="19" y="6" width="23" height="18" rx="8" fill="#38bdf8"/>
+            <path d="M35 22L41 28L40 21Z" fill="#38bdf8"/>
+            <rect x="6" y="15" width="28" height="22" rx="10" fill="#0f5cff" stroke="#ffffff" stroke-width="2.2"/>
+            <path d="M12 35L7 42L18 36Z" fill="#0f5cff"/>
+            <g class="mini-eyes">
+              <rect x="14.5" y="22.5" width="3" height="5.2" rx="1.5" fill="#ffffff"/>
+              <rect x="22.5" y="22.5" width="3" height="5.2" rx="1.5" fill="#ffffff"/>
+            </g>
+            <path d="M16.5 30.5C18 32.5 22 32.5 23.5 30.5" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
           </svg>
-          <span>Split screen</span>
         </button>
-        <span id="mode-pill" class="mode-pill" data-ready="false">On-device</span>
         <div id="lang-flow" class="languages" data-direction="bi" aria-label="Translation direction">
           <span class="lang-chip" data-lang="en">EN</span>
-          <svg class="flow-arrow" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path class="arrow-bi" d="M2.5 8h11M5.5 5L2.5 8l3 3M10.5 5l3 3-3 3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-            <path class="arrow-uni" d="M2.5 8h10.5M9.5 4.5L13 8l-3.5 3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <svg class="flow-arrow" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path class="arrow-bi" d="M2.5 8h11M5.5 5L2.5 8l3 3M10.5 5l3 3-3 3" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+            <path class="arrow-uni" d="M2.5 8h10.5M9.5 4.5L13 8l-3.5 3.5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
           <span class="lang-chip" data-lang="es">ES</span>
         </div>
       </div>
+
+      <div class="header-actions">
+        <button id="counter-toggle" type="button" class="counter-pill" aria-pressed="false" title="Open 50/50 split-screen counter mode">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2" width="12" height="12" rx="3.2"/>
+            <path d="M2 8h12"/>
+          </svg>
+          <span>Split</span>
+        </button>
+        <button id="settings-open" type="button" class="icon-pill" aria-label="Options and offline voices" data-ready="false">
+          <i class="ready-pip" aria-hidden="true"></i>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3.2"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.05 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+          </svg>
+        </button>
+      </div>
     </header>
-    <section class="panel std-view" aria-labelledby="title">
-      <h1 id="title">Easy Translater</h1>
-      <div class="mic" id="mic" data-phase="idle" aria-hidden="true">
+
+    <!-- Ultra-Simple Expressive Hero Card -->
+    <section class="panel std-view app-enter-2" aria-labelledby="title">
+      <h1 id="title" class="sr-title">Easy Translater</h1>
+      <div class="greet-float" aria-hidden="true">
+        <span class="greet-bubble gb-en">Hello!</span>
+        <span class="greet-bubble gb-es" lang="es">¡Hola!</span>
+      </div>
+
+      <div class="mic" id="mic" data-phase="idle" role="button" tabindex="0" aria-label="Tap to translate">
         <div class="ring-outer"></div>
         <div class="ring-inner"></div>
-        <svg class="orbit" viewBox="0 0 148 148" fill="none">
-          <circle cx="74" cy="74" r="64" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="68 48 24 48"/>
+        <svg class="orbit" viewBox="0 0 160 160" fill="none" aria-hidden="true">
+          <circle cx="80" cy="80" r="70" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-dasharray="58 46 18 46"/>
         </svg>
         <div class="mic-disc"></div>
-        <div class="wave"><i></i><i></i><i></i><i></i><i></i></div>
-        <svg class="mic-icon" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="9" y="3" width="6" height="11" rx="3"/>
-          <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21m-3.5 0h7"/>
-        </svg>
+        <!-- Expressive Mascot Face inside the Orb -->
+        <div class="orb-face" aria-hidden="true">
+          <div class="orb-eyes"><i></i><i></i></div>
+          <div class="orb-mouth"></div>
+        </div>
+        <!-- Live Equalizer Wave -->
+        <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
       </div>
-      <p id="status" role="status">Ready at the counter</p>
-      <p id="instruction">Set phone on the counter and tap Start. English &amp; Español switch automatically.</p>
-      <button id="toggle" type="button">Start translation</button>
+
+      <p id="status" role="status">Tap to translate</p>
+      <p id="instruction">Speak English or Español — switches automatically.</p>
+
+      <button id="toggle" type="button" class="primary-cta">Start translating</button>
+
       <div id="turn-review" class="caption review" hidden>
         <div id="review-choices"></div>
         <button id="retry-turn" type="button">Try again</button>
       </div>
+
       <div id="live-caption" class="caption live-card" hidden>
         <div class="live-block">
-          <p class="label label-row"><span id="caption-source-label">Words heard</span><span id="caption-badge" class="badge" hidden>Corrected</span></p>
+          <p class="label label-row"><span id="caption-source-label">Heard</span><span id="caption-badge" class="badge" hidden>Corrected</span></p>
           <p id="caption-text"></p>
         </div>
         <div id="live-translation-block" class="live-block result" hidden>
-          <p class="label" id="caption-target-label">Live translation</p>
+          <p class="label" id="caption-target-label">Translation</p>
           <p id="caption-translation"></p>
         </div>
       </div>
     </section>
-    <section id="transcript" class="std-view" aria-labelledby="transcript-title" hidden>
+
+    <!-- Clean Conversation Bubbles -->
+    <section id="transcript" class="std-view app-enter-3" aria-labelledby="transcript-title" hidden>
       <div class="transcript-header">
-        <h2 id="transcript-title">Conversation</h2>
+        <h2 id="transcript-title">Recent turns</h2>
         <button id="clear-turns" type="button" class="clear-btn">Clear</button>
       </div>
       <ol id="turns"></ol>
     </section>
-    <details id="settings-drawer" class="settings-drawer std-view">
-      <summary class="settings-summary">
-        <span>Options &amp; offline setup</span>
-        <span id="drawer-summary" class="drawer-meta">Auto · Maya HD</span>
-      </summary>
+
+    <!-- Slide-Up Options & Voices Sheet (Zero Main-Screen Clutter) -->
+    <div id="settings-backdrop" class="sheet-backdrop" hidden></div>
+    <aside id="settings-drawer" class="settings-sheet" hidden aria-labelledby="sheet-title">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-top">
+        <div>
+          <h2 id="sheet-title">Options &amp; voices</h2>
+          <p id="drawer-summary" class="sheet-sub">Auto · Maya HD</p>
+        </div>
+        <div class="sheet-top-right">
+          <span id="mode-pill" class="mode-pill" data-ready="false">On-device</span>
+          <button id="settings-close" type="button" class="sheet-close" aria-label="Close options">Done</button>
+        </div>
+      </div>
+
       <div class="settings-body">
         <div class="setting-group split-setting-card">
           <div class="setting-row-header">
             <div>
-              <span class="setting-title">Split-screen counter mode</span>
-              <p class="setting-desc">Top half flipped 180° (English → Español) for customer · Bottom half (Español → English) for you.</p>
+              <span class="setting-title">50/50 Counter Split Screen</span>
+              <p class="setting-desc">Top flipped 180° (Español) for customer · Bottom (English) for you.</p>
             </div>
             <button id="split-setting-toggle" type="button" class="chime-pill" aria-pressed="false">Open split</button>
           </div>
         </div>
+
         <div class="setting-group">
           <div class="setting-row-header">
-            <span class="setting-title">Language mode</span>
-            <button id="chime-toggle" type="button" class="chime-pill" aria-pressed="true">Turn chime: On</button>
+            <span class="setting-title">Language lock</span>
+            <button id="chime-toggle" type="button" class="chime-pill" aria-pressed="true">Chime: On</button>
           </div>
           <div class="lang-segmented" id="lang-segments" role="group" aria-label="Spoken language" style="--seg-index: 0">
             <div class="seg-thumb" aria-hidden="true"></div>
@@ -181,9 +265,10 @@
             <option value="en">English</option>
           </select>
         </div>
+
         <section class="voice-studio" aria-labelledby="voice-studio-title">
           <div class="voice-studio-header">
-            <h2 id="voice-studio-title">Natural voice</h2>
+            <h3 id="voice-studio-title">Voice personality</h3>
             <button id="voice-sample" type="button" class="replay-btn" aria-label="Play voice sample">
               <svg class="replay-icon" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                 <path d="M4.2 2.8a1 1 0 0 1 1.52-.85l7.2 4.5a1 1 0 0 1 0 1.7l-7.2 4.5A1 1 0 0 1 4.2 11.8V2.8Z"/>
@@ -220,13 +305,15 @@
             <p id="natural-voice-status" role="status"></p>
           </div>
         </section>
+
         <section class="offline" aria-label="Offline setup">
-          <button id="offline-download" type="button" hidden>Download for offline use</button>
+          <button id="offline-download" type="button" hidden>Download offline pack</button>
           <progress id="offline-progress" aria-label="Offline download progress" hidden></progress>
           <p id="offline-status" role="status"></p>
         </section>
       </div>
-    </details>
+    </aside>
+
     <template id="turn-template">
       <li class="turn">
         <div class="turn-source">

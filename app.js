@@ -16,6 +16,11 @@ import { applyFollowUpCorrection, applySelfCorrection } from './self-repair.js';
 
 const toggle = document.querySelector('#toggle');
 const mic = document.querySelector('#mic');
+const bootSplash = document.querySelector('#boot-splash');
+const brandLogo = document.querySelector('#brand-logo');
+const settingsOpenBtn = document.querySelector('#settings-open');
+const settingsCloseBtn = document.querySelector('#settings-close');
+const settingsBackdrop = document.querySelector('#settings-backdrop');
 const status = document.querySelector('#status');
 const instruction = document.querySelector('#instruction');
 const modePill = document.querySelector('#mode-pill');
@@ -137,7 +142,30 @@ function setSplitBottomPane({ state, statusText, primary, placeholder = false, s
 function syncChimeUi() {
   if (!chimeToggle) return;
   chimeToggle.setAttribute('aria-pressed', String(chimeEnabled));
-  chimeToggle.textContent = chimeEnabled ? 'Turn chime: On' : 'Turn chime: Off';
+  chimeToggle.textContent = chimeEnabled ? 'Chime: On' : 'Chime: Off';
+}
+
+function boingMascot() {
+  if (!brandLogo) return;
+  brandLogo.classList.remove('boing');
+  void brandLogo.offsetWidth;
+  brandLogo.classList.add('boing');
+}
+
+function setSettingsOpen(open) {
+  const show = Boolean(open);
+  if (settingsDrawer) settingsDrawer.hidden = !show;
+  if (settingsBackdrop) settingsBackdrop.hidden = !show;
+}
+
+function finishBootSplash() {
+  if (!bootSplash || bootSplash.hidden || bootSplash.dataset.closing === 'true') {
+    document.body.removeAttribute('data-booting');
+    return;
+  }
+  bootSplash.dataset.closing = 'true';
+  document.body.removeAttribute('data-booting');
+  setTimeout(() => { bootSplash.hidden = true; }, 430);
 }
 
 function updateCustomerCard(state, label, text, lang = 'es') {
@@ -392,7 +420,7 @@ function stopActiveReplay() {
   prev.cancel?.();
 }
 
-function close(session, title = 'Ready at the counter', help = 'Set phone on the counter and tap Start. English & Español switch automatically.') {
+function close(session, title = 'Tap to translate', help = 'Speak English or Español — switches automatically.') {
   if (current !== session) return;
   current = undefined;
   releaseWakeLock();
@@ -413,21 +441,21 @@ function close(session, title = 'Ready at the counter', help = 'Set phone on the
   session.finishSpeech?.(false);
   window.speechSynthesis?.cancel();
   toggle.dataset.active = 'false';
-  toggle.textContent = 'Start translation';
+  toggle.textContent = 'Start translating';
   setDirection(languageSelect.value === 'auto' ? undefined : languageSelect.value);
   resetLiveCard();
-  updateCustomerCard('idle', 'Español ↔ English', 'Un momento · Ready to translate', 'es');
+  updateCustomerCard('idle', 'Español ↔ English', 'Listo', 'es');
   setSplitTopPane({
     state: 'idle',
     statusText: 'Listo',
-    primary: latestTopEs || 'Traducción en español aparecerá aquí',
+    primary: latestTopEs || 'Traducción en español aquí',
     placeholder: !latestTopEs,
     secondary: '',
   });
   setSplitBottomPane({
     state: 'idle',
     statusText: 'Ready',
-    primary: latestBottomEn || 'English translation appears here',
+    primary: latestBottomEn || 'English translation here',
     placeholder: !latestBottomEn,
     secondary: '',
   });
@@ -1265,6 +1293,7 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
       turnElement = addToTranscript(text, language, translated, target, corrected);
     }
     session.lastTurn = { text, language, translated, target, at: Date.now(), element: turnElement };
+    boingMascot();
     if (target === 'es') {
       // English -> Español goes on the Top (180° customer) half
       latestTopEs = translated;
@@ -1342,9 +1371,10 @@ async function start() {
   };
   current = session;
   void acquireWakeLock();
+  setSettingsOpen(false);
   toggle.dataset.active = 'true';
-  toggle.textContent = 'End conversation';
-  display('working', 'Starting counter mode…', 'Allow microphone access if Safari asks.');
+  toggle.textContent = 'Stop translating';
+  display('working', 'Getting ready…', 'Allow microphone access if Safari asks.');
   updateCustomerCard('working', 'Preparando · Getting ready', 'Un momento…', 'es');
   let preparingModel = false;
   try {
@@ -1419,6 +1449,17 @@ syncChimeUi();
 refreshSystemVoiceCache();
 window.speechSynthesis?.addEventListener?.('voiceschanged', refreshSystemVoiceCache);
 
+// Choreograph Start / Boot Splash Screen (auto-lifts in 1.15s, or tap anywhere to enter immediately)
+if (bootSplash) {
+  const bootTimer = setTimeout(finishBootSplash, 1180);
+  bootSplash.addEventListener('pointerdown', () => {
+    clearTimeout(bootTimer);
+    finishBootSplash();
+  }, { once: true });
+} else {
+  document.body.removeAttribute('data-booting');
+}
+
 const VOICE_LABELS = { maya: 'Maya HD', mateo: 'Mateo HD', clara: 'Clara HD', leo: 'Leo HD', system: 'Siri' };
 function syncDrawerSummary(selectedVoice = getSelectedVoice(), offlineReady = isOfflineReady()) {
   if (!drawerSummary) return;
@@ -1441,6 +1482,7 @@ onOfflineStateChange(({ offlineReady, online, selectedVoice, cachedVoices }) => 
   refreshSystemVoiceCache();
   syncVoiceStudioUi(selectedVoice, cachedVoices);
   syncDrawerSummary(selectedVoice, offlineReady);
+  if (settingsOpenBtn) settingsOpenBtn.dataset.ready = String(offlineReady);
   if (modePill) {
     modePill.dataset.ready = String(offlineReady);
     if (offlineReady && !online) {
@@ -1512,12 +1554,22 @@ function applySpokenLanguageMode(mode) {
   }
 }
 
+brandLogo?.addEventListener('click', boingMascot);
+settingsOpenBtn?.addEventListener('click', () => setSettingsOpen(true));
+settingsCloseBtn?.addEventListener('click', () => setSettingsOpen(false));
+settingsBackdrop?.addEventListener('click', () => setSettingsOpen(false));
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') setSettingsOpen(false);
+});
+
 counterToggle?.addEventListener('click', () => {
   setSplitMode(!splitModeEnabled);
 });
 
 splitSettingToggle?.addEventListener('click', () => {
-  setSplitMode(!splitModeEnabled);
+  const next = !splitModeEnabled;
+  setSplitMode(next);
+  if (next) setSettingsOpen(false);
 });
 
 splitExitBtn?.addEventListener('click', () => {
@@ -1588,17 +1640,24 @@ clearTurnsBtn?.addEventListener('click', () => {
   setSplitTopPane({
     state: current?.listening ? 'ready' : 'idle',
     statusText: current?.listening ? 'Habla en español' : 'Listo',
-    primary: 'Traducción en español aparecerá aquí',
+    primary: 'Traducción en español aquí',
     placeholder: true,
     secondary: '',
   });
   setSplitBottomPane({
     state: current?.listening ? 'ready' : 'idle',
     statusText: current?.listening ? 'Speak in English' : 'Ready',
-    primary: 'English translation appears here',
+    primary: 'English translation here',
     placeholder: true,
     secondary: '',
   });
+});
+
+mic.addEventListener('keydown', event => {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    mic.click();
+  }
 });
 
 mic.addEventListener('click', () => {
