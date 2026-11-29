@@ -23,6 +23,13 @@ const langFlow = document.querySelector('#lang-flow');
 const langSegments = document.querySelector('#lang-segments');
 const languageSelect = document.querySelector('#spoken-language');
 const clearTurnsBtn = document.querySelector('#clear-turns');
+const counterToggle = document.querySelector('#counter-toggle');
+const customerCard = document.querySelector('#customer-card');
+const customerStatus = document.querySelector('#customer-status');
+const customerText = document.querySelector('#customer-text');
+const drawerSummary = document.querySelector('#drawer-summary');
+const chimeToggle = document.querySelector('#chime-toggle');
+const settingsDrawer = document.querySelector('#settings-drawer');
 const voiceGrid = document.querySelector('#voice-grid');
 const voiceSampleBtn = document.querySelector('#voice-sample');
 const voiceSampleLabel = document.querySelector('#voice-sample-label');
@@ -54,7 +61,83 @@ let sharedWarmPromise;
 let backgroundPreloadStarted = false;
 let activeReplay;
 let idleReplayContext;
+let wakeLockSentinel;
+let counterViewEnabled = false;
+let chimeEnabled = true;
 const bestSystemVoices = new Map();
+
+try {
+  counterViewEnabled = localStorage.getItem('easy-translater-counter') === 'true';
+  const storedChime = localStorage.getItem('easy-translater-chime');
+  if (storedChime !== null) chimeEnabled = storedChime !== 'false';
+} catch {}
+
+function syncCounterToggleUi() {
+  if (counterToggle) counterToggle.setAttribute('aria-pressed', String(counterViewEnabled));
+  if (customerCard) customerCard.hidden = !counterViewEnabled;
+}
+
+function syncChimeUi() {
+  if (!chimeToggle) return;
+  chimeToggle.setAttribute('aria-pressed', String(chimeEnabled));
+  chimeToggle.textContent = chimeEnabled ? 'Turn chime: On' : 'Turn chime: Off';
+}
+
+function updateCustomerCard(state, label, text, lang = 'es') {
+  if (!customerCard) return;
+  customerCard.dataset.state = state;
+  if (customerStatus && customerStatus.textContent !== label) customerStatus.textContent = label;
+  if (customerText) {
+    customerText.lang = lang;
+    if (customerText.textContent !== text) customerText.textContent = text;
+  }
+}
+
+async function acquireWakeLock() {
+  if (!navigator.wakeLock?.request || wakeLockSentinel) return;
+  try {
+    wakeLockSentinel = await navigator.wakeLock.request('screen');
+    wakeLockSentinel.addEventListener('release', () => { wakeLockSentinel = undefined; });
+  } catch {}
+}
+
+function releaseWakeLock() {
+  if (!wakeLockSentinel) return;
+  const lock = wakeLockSentinel;
+  wakeLockSentinel = undefined;
+  lock.release?.().catch(() => {});
+}
+
+function playTurnCue(context, kind) {
+  if (!chimeEnabled || !context || context.state !== 'running') return;
+  try {
+    const now = context.currentTime;
+    const gain = context.createGain();
+    gain.connect(context.destination);
+    if (kind === 'ready') {
+      const osc = context.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(523.25, now);
+      osc.frequency.setValueAtTime(659.25, now + 0.032);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.045, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.068);
+      osc.connect(gain);
+      osc.start(now);
+      osc.stop(now + 0.072);
+    } else if (kind === 'captured') {
+      const osc = context.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(440, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.024, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.030);
+      osc.connect(gain);
+      osc.start(now);
+      osc.stop(now + 0.034);
+    }
+  } catch {}
+}
 
 function refreshSystemVoiceCache() {
   bestSystemVoices.clear();
@@ -227,9 +310,10 @@ function stopActiveReplay() {
   prev.cancel?.();
 }
 
-function close(session, title = 'Ready to listen', help = 'Tap Start listening. Speak one at a time, then pause for the translation.') {
+function close(session, title = 'Ready at the counter', help = 'Set phone on the counter and tap Start. English & Español switch automatically.') {
   if (current !== session) return;
   current = undefined;
+  releaseWakeLock();
   stopActiveReplay();
   clearTimeout(session.timer);
   if (session.rafId) cancelAnimationFrame(session.rafId);
@@ -247,18 +331,23 @@ function close(session, title = 'Ready to listen', help = 'Tap Start listening. 
   session.finishSpeech?.(false);
   window.speechSynthesis?.cancel();
   toggle.dataset.active = 'false';
-  toggle.textContent = 'Start listening';
+  toggle.textContent = 'Start translation';
   setDirection(languageSelect.value === 'auto' ? undefined : languageSelect.value);
   resetLiveCard();
+  updateCustomerCard('idle', 'Español ↔ English', 'Un momento · Ready to translate', 'es');
   display('idle', title, help);
 }
 
-function listen(session) {
+function listen(session, { playReadyChime = false } = {}) {
   if (current !== session || activeReplay) return;
   clearTimeout(session.timer);
   session.timer = undefined;
   session.queuedLiveTranslate = undefined;
   resetLiveCard();
+  if (playReadyChime) {
+    playTurnCue(session.context, 'ready');
+    session.cooldownUntil = Math.max(session.cooldownUntil ?? 0, Date.now() + 95);
+  }
   session.recordingId = (session.recordingId ?? 0) + 1;
   session.frameCount = 0;
   session.lead = [];
@@ -283,9 +372,37 @@ function listen(session) {
   session.listening = true;
   const fixedLang = languageSelect.value === 'auto' ? undefined : languageSelect.value;
   setDirection(fixedLang);
-  const language = names[languageSelect.value];
-  display('listening', language ? 'Listening for ' + language + '…' : 'Listening…',
-    'Speak close to the phone. Live translation streams as you speak.');
+
+  if (fixedLang === 'es') {
+    display('listening', 'Habla ahora · Español', 'Listening for Español · Live translation streams automatically.');
+    updateCustomerCard('your-turn', 'Tu turno · Español', 'Habla ahora', 'es');
+  } else if (fixedLang === 'en') {
+    display('listening', 'Speak now · English', 'Listening for English · Live translation streams automatically.');
+    updateCustomerCard('waiting', 'English → Español', session.lastTurn?.translated || 'Escuchando en inglés…', 'es');
+  } else if (session.lastTurn && Date.now() - session.lastTurn.at <= REPLY_CONTINUITY_MS) {
+    if (session.lastTurn.language === 'en') {
+      // Employee just spoke English -> Spanish played -> naturally cue Spanish reply (while still accepting either!)
+      display('listening', 'Habla ahora · Speak now', 'Customer can reply in Español (or keep speaking English).');
+      updateCustomerCard(
+        'your-turn',
+        'Tu turno · Habla ahora',
+        session.lastTurn.translated || 'Puedes hablar en español',
+        'es',
+      );
+    } else {
+      // Customer just spoke Spanish -> English played -> naturally cue English reply (while still accepting either!)
+      display('listening', 'Speak now · Habla ahora', 'Your turn to reply in English (or customer can continue).');
+      updateCustomerCard(
+        'ready',
+        'Escuchando · Listening',
+        'Un momento · Replying in English…',
+        'es',
+      );
+    }
+  } else {
+    display('listening', 'Speak now · Habla ahora', 'Either person can talk — English & Español switch automatically.');
+    updateCustomerCard('ready', 'Español · English', 'Habla ahora · Speak now', 'es');
+  }
 }
 
 function appendArenaFrame(session, frame) {
@@ -332,7 +449,8 @@ function captureFrame(session, frame) {
     captionText.textContent = 'Listening…';
     liveTranslationBlock.hidden = true;
     caption.hidden = false;
-    display('recording', 'Listening to you…', 'Translation streams live as you speak.');
+    display('recording', 'Listening · Escuchando…', 'Pause briefly when finished to speak the translation.');
+    updateCustomerCard('ready', 'Escuchando · Listening', '…', 'es');
     return;
   }
 
@@ -343,7 +461,7 @@ function captureFrame(session, frame) {
     session.lastVoicedFrame = session.frameCount;
   }
 
-  const endSilence = session.voiceTime < 1.0 ? 0.44 : 0.50;
+  const endSilence = session.voiceTime < 1.1 ? 0.38 : 0.46;
   const totalSec = session.frameCount * frameSeconds;
   if (session.quietTime < endSilence && totalSec < 25) {
     if (session.warmReady && !captionJob && totalSec <= 23.5) {
@@ -370,6 +488,7 @@ function captureFrame(session, frame) {
 
   session.listening = false;
   caption.dataset.streaming = 'false';
+  playTurnCue(session.context, 'captured');
   // Keep MediaStreamTrack enabled so iOS Safari's hardware Acoustic Echo Canceller stays converged across playback.
   const keepFrames = Math.min(session.frameCount, session.lastVoicedFrame + 13);
   const finalSamples = sliceArenaSamples(session, keepFrames);
@@ -428,6 +547,9 @@ function scheduleLiveTranslation(session, text, language, { isPartial = false } 
       captionTranslation.lang = req.target;
       captionTranslation.textContent = translated;
       liveTranslationBlock.hidden = false;
+      if (req.target === 'es') {
+        updateCustomerCard('speaking', 'Traducción en vivo · Español', translated, 'es');
+      }
       if (changedEarlier) pulseRevised(liveTranslationBlock);
     } finally {
       session.liveTranslating = false;
@@ -490,6 +612,9 @@ function showCaption(session, rawText, language, { isPartial = false } = {}) {
   renderCaptionWords(captionText, text, session.stableLiveSource);
   caption.hidden = false;
   setDirection(language);
+  if (language === 'es') {
+    updateCustomerCard('ready', 'Escuchando · Español', text, 'es');
+  }
   if (corrected || revisedEarlier) pulseRevised(captionText);
   scheduleLiveTranslation(session, text, language, { isPartial });
 }
@@ -794,10 +919,10 @@ async function replayTurnAudio(btn, labelSpan, text, target, idleLabel = 'Replay
     if (pausedSession && current === pausedSession) {
       const endedAt = Date.now();
       pausedSession.lastSpoken = { text, language: target, endedAt };
-      const cooldown = replayOutcome.mode === 'system' ? 720 : 500;
+      const cooldown = replayOutcome.mode === 'system' ? 640 : 420;
       pausedSession.cooldownUntil = endedAt + cooldown;
       clearTimeout(pausedSession.timer);
-      pausedSession.timer = setTimeout(() => listen(pausedSession), cooldown);
+      pausedSession.timer = setTimeout(() => listen(pausedSession, { playReadyChime: true }), cooldown);
     }
   }
 }
@@ -949,23 +1074,29 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
     }
     session.lastTurn = { text, language, translated, target, at: Date.now(), element: turnElement };
 
-    display('speaking', 'Speaking ' + names[target] + '…', 'Tap the orb to skip · Listening resumes automatically.');
+    display('speaking', 'Speaking ' + names[target] + '…', 'Tap the orb to skip · Next person can speak right after.');
+    updateCustomerCard(
+      'speaking',
+      target === 'es' ? 'Español · Escucha' : 'Translating to English',
+      target === 'es' ? translated : text,
+      'es',
+    );
     session.lastSpoken = { text: translated, language: target, endedAt: Date.now() + 60000 };
     const speechOutcome = await speak(session, translated, target);
     if (current !== session) return;
     const endedAt = Date.now();
     session.lastSpoken = { text: translated, language: target, endedAt };
-    const cooldown = !speechOutcome.played ? 350 : (speechOutcome.mode === 'system' ? 720 : 500);
+    const cooldown = !speechOutcome.played ? 280 : (speechOutcome.mode === 'system' ? 640 : 420);
     session.cooldownUntil = endedAt + cooldown;
-    display('working', speechOutcome.played ? 'Ready for the next turn' : 'Voice playback unavailable',
-      speechOutcome.played ? 'Listening resumes now.' : 'Read the translation below. Listening resumes shortly.');
-    session.timer = setTimeout(() => listen(session), cooldown);
+    display('working', speechOutcome.played ? 'Switching turns…' : 'Voice playback unavailable',
+      speechOutcome.played ? 'Get ready to speak…' : 'Read the translation below. Listening resumes shortly.');
+    session.timer = setTimeout(() => listen(session, { playReadyChime: true }), cooldown);
   } catch (error) {
     if (current !== session) return;
     console.error(error);
     resetAllEngines(error);
     close(session, 'Translation interrupted', navigator.onLine
-      ? 'Tap Start listening to try again.'
+      ? 'Tap Start translation to continue.'
       : 'If the offline download is incomplete, reconnect and finish it.');
   } finally {
     clearTimeout(workingSpinnerTimer);
@@ -987,9 +1118,11 @@ async function start() {
     recordingId: 0,
   };
   current = session;
+  void acquireWakeLock();
   toggle.dataset.active = 'true';
-  toggle.textContent = 'Stop listening';
-  display('working', 'Getting ready…', 'Allow microphone access when Safari asks.');
+  toggle.textContent = 'End conversation';
+  display('working', 'Starting counter mode…', 'Allow microphone access if Safari asks.');
+  updateCustomerCard('working', 'Preparando · Getting ready', 'Un momento…', 'es');
   let preparingModel = false;
   try {
     session.context = new AudioContext();
@@ -1036,7 +1169,7 @@ async function start() {
     // Keep the worklet in the rendering graph. It does not write audio to its output.
     session.capture.connect(session.context.destination);
     preparingModel = true;
-    listen(session);
+    listen(session, { playReadyChime: true });
     await session.warm;
     if (current !== session) return;
     preloadTranslator(session.abort.signal).catch(error => console.debug('Translator preload skipped', error));
@@ -1057,9 +1190,19 @@ async function start() {
   }
 }
 
-setupOffline();
+setupOffline({ canAutoReload: () => !current && !activeReplay });
+syncCounterToggleUi();
+syncChimeUi();
 refreshSystemVoiceCache();
 window.speechSynthesis?.addEventListener?.('voiceschanged', refreshSystemVoiceCache);
+
+const VOICE_LABELS = { maya: 'Maya HD', mateo: 'Mateo HD', clara: 'Clara HD', leo: 'Leo HD', system: 'Siri' };
+function syncDrawerSummary(selectedVoice = getSelectedVoice(), offlineReady = isOfflineReady()) {
+  if (!drawerSummary) return;
+  const langMode = languageSelect.value === 'es' ? 'Español' : (languageSelect.value === 'en' ? 'English' : 'Auto');
+  const voiceLabel = VOICE_LABELS[selectedVoice] ?? 'Maya HD';
+  drawerSummary.textContent = `${langMode} · ${voiceLabel}${offlineReady ? ' · Offline' : ''}`;
+}
 
 function syncVoiceStudioUi(selectedVoice, cachedVoices = []) {
   if (!voiceGrid) return;
@@ -1074,6 +1217,7 @@ function syncVoiceStudioUi(selectedVoice, cachedVoices = []) {
 onOfflineStateChange(({ offlineReady, online, selectedVoice, cachedVoices }) => {
   refreshSystemVoiceCache();
   syncVoiceStudioUi(selectedVoice, cachedVoices);
+  syncDrawerSummary(selectedVoice, offlineReady);
   if (modePill) {
     modePill.dataset.ready = String(offlineReady);
     if (offlineReady && !online) {
@@ -1138,11 +1282,24 @@ function applySpokenLanguageMode(mode) {
   }
   const fixed = val === 'auto' ? undefined : val;
   setDirection(fixed);
+  syncDrawerSummary();
   if (current) {
     current.sourceLanguage = fixed;
     if (current.listening && !current.frameCount) listen(current);
   }
 }
+
+counterToggle?.addEventListener('click', () => {
+  counterViewEnabled = !counterViewEnabled;
+  try { localStorage.setItem('easy-translater-counter', String(counterViewEnabled)); } catch {}
+  syncCounterToggleUi();
+});
+
+chimeToggle?.addEventListener('click', () => {
+  chimeEnabled = !chimeEnabled;
+  try { localStorage.setItem('easy-translater-chime', String(chimeEnabled)); } catch {}
+  syncChimeUi();
+});
 
 langSegments?.addEventListener('click', event => {
   const btn = event.target.closest('.seg-btn');
@@ -1163,6 +1320,10 @@ clearTurnsBtn?.addEventListener('click', () => {
 mic.addEventListener('click', () => {
   if (activeReplay) {
     stopActiveReplay();
+    return;
+  }
+  if (!current) {
+    void start();
     return;
   }
   if (current?.finishSpeech) {

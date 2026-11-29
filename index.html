@@ -17,9 +17,21 @@
 </head>
 <body>
   <main>
+    <section id="customer-card" class="customer-card" data-state="idle" hidden aria-label="Customer across-counter display">
+      <div class="customer-card-inner">
+        <p class="customer-label"><i class="customer-dot" aria-hidden="true"></i><span id="customer-status">Español ↔ English</span></p>
+        <p id="customer-text" lang="es">Un momento · Ready to translate</p>
+      </div>
+    </section>
     <header>
       <div class="brand" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
       <div class="header-pills">
+        <button id="counter-toggle" type="button" class="counter-pill" aria-pressed="false" title="Show flipped display for person across the counter">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 2.5v11M4 2.5 1.8 4.8M4 2.5l2.2 2.3M12 13.5v-11M12 13.5l-2.2-2.3M12 13.5l2.2-2.3"/>
+          </svg>
+          <span>Counter</span>
+        </button>
         <span id="mode-pill" class="mode-pill" data-ready="false">On-device</span>
         <div id="lang-flow" class="languages" data-direction="bi" aria-label="Translation direction">
           <span class="lang-chip" data-lang="en">EN</span>
@@ -46,20 +58,9 @@
           <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21m-3.5 0h7"/>
         </svg>
       </div>
-      <p id="status" role="status">Ready to listen</p>
-      <p id="instruction">Tap Start listening. Speak one at a time, then pause for the translation.</p>
-      <div class="lang-segmented" id="lang-segments" role="group" aria-label="Spoken language" style="--seg-index: 0">
-        <div class="seg-thumb" aria-hidden="true"></div>
-        <button type="button" class="seg-btn" data-lang-val="auto" aria-pressed="true">Auto</button>
-        <button type="button" class="seg-btn" data-lang-val="es" lang="es" aria-pressed="false">Español</button>
-        <button type="button" class="seg-btn" data-lang-val="en" aria-pressed="false">English</button>
-      </div>
-      <select id="spoken-language" hidden aria-hidden="true" tabindex="-1">
-        <option value="auto">Auto detect</option>
-        <option value="es" lang="es">Español</option>
-        <option value="en">English</option>
-      </select>
-      <button id="toggle" type="button">Start listening</button>
+      <p id="status" role="status">Ready at the counter</p>
+      <p id="instruction">Set phone on the counter and tap Start. English &amp; Español switch automatically.</p>
+      <button id="toggle" type="button">Start translation</button>
       <div id="turn-review" class="caption review" hidden>
         <div id="review-choices"></div>
         <button id="retry-turn" type="button">Try again</button>
@@ -77,55 +78,80 @@
     </section>
     <section id="transcript" aria-labelledby="transcript-title" hidden>
       <div class="transcript-header">
-        <h2 id="transcript-title">Conversation transcript</h2>
+        <h2 id="transcript-title">Conversation</h2>
         <button id="clear-turns" type="button" class="clear-btn">Clear</button>
       </div>
       <ol id="turns"></ol>
     </section>
-    <section class="voice-studio" aria-labelledby="voice-studio-title">
-      <div class="voice-studio-header">
-        <h2 id="voice-studio-title">Natural voice</h2>
-        <button id="voice-sample" type="button" class="replay-btn" aria-label="Play voice sample">
-          <svg class="replay-icon" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <path d="M4.2 2.8a1 1 0 0 1 1.52-.85l7.2 4.5a1 1 0 0 1 0 1.7l-7.2 4.5A1 1 0 0 1 4.2 11.8V2.8Z"/>
-          </svg>
-          <span class="mini-wave" aria-hidden="true"><i></i><i></i><i></i></span>
-          <span id="voice-sample-label">Sample</span>
-        </button>
+    <details id="settings-drawer" class="settings-drawer">
+      <summary class="settings-summary">
+        <span>Options &amp; offline setup</span>
+        <span id="drawer-summary" class="drawer-meta">Auto · Maya HD</span>
+      </summary>
+      <div class="settings-body">
+        <div class="setting-group">
+          <div class="setting-row-header">
+            <span class="setting-title">Language mode</span>
+            <button id="chime-toggle" type="button" class="chime-pill" aria-pressed="true">Turn chime: On</button>
+          </div>
+          <div class="lang-segmented" id="lang-segments" role="group" aria-label="Spoken language" style="--seg-index: 0">
+            <div class="seg-thumb" aria-hidden="true"></div>
+            <button type="button" class="seg-btn" data-lang-val="auto" aria-pressed="true">Auto (Both)</button>
+            <button type="button" class="seg-btn" data-lang-val="es" lang="es" aria-pressed="false">Español</button>
+            <button type="button" class="seg-btn" data-lang-val="en" aria-pressed="false">English</button>
+          </div>
+          <select id="spoken-language" hidden aria-hidden="true" tabindex="-1">
+            <option value="auto">Auto detect</option>
+            <option value="es" lang="es">Español</option>
+            <option value="en">English</option>
+          </select>
+        </div>
+        <section class="voice-studio" aria-labelledby="voice-studio-title">
+          <div class="voice-studio-header">
+            <h2 id="voice-studio-title">Natural voice</h2>
+            <button id="voice-sample" type="button" class="replay-btn" aria-label="Play voice sample">
+              <svg class="replay-icon" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M4.2 2.8a1 1 0 0 1 1.52-.85l7.2 4.5a1 1 0 0 1 0 1.7l-7.2 4.5A1 1 0 0 1 4.2 11.8V2.8Z"/>
+              </svg>
+              <span class="mini-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span id="voice-sample-label">Sample</span>
+            </button>
+          </div>
+          <div id="voice-grid" class="voice-grid" role="group" aria-label="Select voice persona">
+            <button type="button" class="voice-chip" data-voice-id="maya" data-cached="false" aria-pressed="true">
+              <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Maya</span>
+              <span class="voice-meta">Warm · HD</span>
+            </button>
+            <button type="button" class="voice-chip" data-voice-id="mateo" data-cached="false" aria-pressed="false">
+              <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Mateo</span>
+              <span class="voice-meta">Male · HD</span>
+            </button>
+            <button type="button" class="voice-chip" data-voice-id="clara" data-cached="false" aria-pressed="false">
+              <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Clara</span>
+              <span class="voice-meta">Bright · HD</span>
+            </button>
+            <button type="button" class="voice-chip" data-voice-id="leo" data-cached="false" aria-pressed="false">
+              <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Leo</span>
+              <span class="voice-meta">Calm · HD</span>
+            </button>
+            <button type="button" class="voice-chip" data-voice-id="system" data-cached="true" aria-pressed="false">
+              <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Siri</span>
+              <span class="voice-meta">Device</span>
+            </button>
+          </div>
+          <div class="offline voice-pack-controls">
+            <button id="natural-voice-download" type="button" hidden>Download Maya HD voice</button>
+            <progress id="natural-voice-progress" aria-label="Voice download progress" hidden></progress>
+            <p id="natural-voice-status" role="status"></p>
+          </div>
+        </section>
+        <section class="offline" aria-label="Offline setup">
+          <button id="offline-download" type="button" hidden>Download for offline use</button>
+          <progress id="offline-progress" aria-label="Offline download progress" hidden></progress>
+          <p id="offline-status" role="status"></p>
+        </section>
       </div>
-      <div id="voice-grid" class="voice-grid" role="group" aria-label="Select voice persona">
-        <button type="button" class="voice-chip" data-voice-id="maya" data-cached="false" aria-pressed="true">
-          <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Maya</span>
-          <span class="voice-meta">Warm · HD</span>
-        </button>
-        <button type="button" class="voice-chip" data-voice-id="mateo" data-cached="false" aria-pressed="false">
-          <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Mateo</span>
-          <span class="voice-meta">Male · HD</span>
-        </button>
-        <button type="button" class="voice-chip" data-voice-id="clara" data-cached="false" aria-pressed="false">
-          <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Clara</span>
-          <span class="voice-meta">Bright · HD</span>
-        </button>
-        <button type="button" class="voice-chip" data-voice-id="leo" data-cached="false" aria-pressed="false">
-          <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Leo</span>
-          <span class="voice-meta">Calm · HD</span>
-        </button>
-        <button type="button" class="voice-chip" data-voice-id="system" data-cached="true" aria-pressed="false">
-          <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Siri</span>
-          <span class="voice-meta">Device</span>
-        </button>
-      </div>
-      <div class="offline voice-pack-controls">
-        <button id="natural-voice-download" type="button" hidden>Download Maya HD voice</button>
-        <progress id="natural-voice-progress" aria-label="Voice download progress" hidden></progress>
-        <p id="natural-voice-status" role="status"></p>
-      </div>
-    </section>
-    <section class="offline" aria-label="Offline setup">
-      <button id="offline-download" type="button" hidden>Download for offline use</button>
-      <progress id="offline-progress" aria-label="Offline download progress" hidden></progress>
-      <p id="offline-status" role="status"></p>
-    </section>
+    </details>
     <template id="turn-template">
       <li class="turn">
         <div class="turn-source">

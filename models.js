@@ -573,7 +573,7 @@ async function recognizeAudio(
   }
 
   if (retryPadding) {
-    return recognizeAudio(samples, { sourceLanguage }, lib, speech, retryPadding, false);
+    return recognizeAudio(samples, { sourceLanguage, expectedLanguage }, lib, speech, retryPadding, false);
   }
 
   function verifySpeculativeBatch(logitsData, basePos, draft, maxTokens, rt) {
@@ -628,19 +628,28 @@ async function recognizeAudio(
     const differentReading = runnerUp?.text && !runnerUp.repeated
       && normalized(runnerUp.text) !== phrase && runnerUp.language !== detected;
     const brief = samples.length <= 24000;
-    const needsReview = !sourceLanguage && !isStale && brief
-      && !(isSharedReply && expectedLanguage && selected.confidence >= .55)
-      && (
-        (differentReading && rankGap < .34 && (!knownWord || selected.confidence < .48))
-        || (!knownWord && selected.confidence < .30)
-      );
-    if (needsReview) {
-      const choices = [{ text, language: detected }];
-      if (differentReading) choices.push({
-        text: runnerUp.language === 'es' ? correctSpanish(runnerUp.text) : runnerUp.text,
-        language: runnerUp.language,
-      });
-      return { choices };
+    // Hands-free counter resolution: never block conversation with a tap-to-confirm modal.
+    // Use turn-alternation context + lexical evidence to pick the stronger reading, or drop pure noise.
+    if (!sourceLanguage && !isStale && brief) {
+      if (!knownWord && selected.confidence < .34) return;
+      if (differentReading && rankGap < .34) {
+        const runnerText = runnerUp.language === 'es' ? correctSpanish(runnerUp.text) : runnerUp.text;
+        const runnerKnown = languageEvidence(runnerText, runnerUp.language) > 0;
+        if (
+          expectedLanguage === runnerUp.language
+          && (runnerKnown || (!knownWord && runnerUp.confidence >= .40))
+        ) {
+          return {
+            text: runnerText,
+            language: runnerUp.language,
+            confidence: runnerUp.confidence,
+            margin,
+            tokens: runnerUp.tokens,
+            confident: false,
+          };
+        }
+        if (!knownWord && !runnerKnown && selected.confidence < .44) return;
+      }
     }
     return {
       text,

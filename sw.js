@@ -1,6 +1,6 @@
 import { dataCacheName, legacyQuickTranslationAssets, naturalVoiceAssets, offlineAssets } from './assets.js';
 
-const shellCache = 'easy-translater-shell-v12';
+const shellCache = 'easy-translater-shell-v13';
 const shellFiles = [
   './', './index.html', './style.css', './app.js', './echo-guard.js', './capture.js', './engine-worker.js',
   './engine.js', './models.js', './mel-extractor.js', './assets.js', './offline.js', './manifest.webmanifest',
@@ -22,6 +22,7 @@ self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(shellCache);
     await cache.addAll(shellFiles.map(url => new Request(url, { cache: 'reload' })));
+    await self.skipWaiting();
   })());
 });
 

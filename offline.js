@@ -111,8 +111,10 @@ export function hasLegacyTranslation(source, target) {
   return modelAssets['Xenova/opus-mt-' + source + '-' + target].every(url => cachedUrls.has(url));
 }
 
-export function setupOffline() {
+export function setupOffline({ canAutoReload = () => false } = {}) {
   const serviceWorker = navigator.serviceWorker;
+  const hadInitialController = Boolean(serviceWorker?.controller);
+  let reloadScheduled = false;
   const offlinePack = {
     id: 'offline',
     getAssets: () => offlineAssets,
@@ -186,9 +188,23 @@ export function setupOffline() {
   refreshUiCallback = syncPackUi;
   downloadVoicePackCallback = () => download(voicePack);
 
-  serviceWorker.addEventListener('controllerchange', refresh);
-  window.addEventListener('pageshow', refresh);
-  window.addEventListener('online', notifyListeners);
+  serviceWorker.addEventListener('controllerchange', () => {
+    refresh();
+    if (hadInitialController && !downloading && !reloadScheduled && canAutoReload()) {
+      reloadScheduled = true;
+      window.location.reload();
+    }
+  });
+  const checkSwUpdate = () => {
+    if (navigator.onLine) {
+      registration.then(reg => reg?.update().catch(() => {})).catch(() => {});
+    }
+  };
+  window.addEventListener('pageshow', () => { refresh(); checkSwUpdate(); });
+  window.addEventListener('online', () => { notifyListeners(); checkSwUpdate(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkSwUpdate();
+  });
   window.addEventListener('offline', notifyListeners);
   refresh();
 

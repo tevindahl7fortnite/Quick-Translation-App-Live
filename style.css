@@ -261,7 +261,13 @@ h1 {
 .wave i:nth-child(4) { transform: scaleY(var(--b3)); }
 .wave i:nth-child(5) { transform: scaleY(var(--b4)); }
 
-/* Phase 1: Idle */
+/* Phase 1: Idle (Tappable to start) */
+.mic[data-phase="idle"] {
+  cursor: pointer;
+}
+.mic[data-phase="idle"]:active .mic-disc {
+  transform: scale(.94);
+}
 .mic[data-phase="idle"] .ring-inner {
   animation: idle-poise 3.4s ease-in-out infinite;
 }
@@ -807,6 +813,188 @@ button[data-active="true"] {
 .review span, .review strong { display: block; }
 .review span { color: var(--accent); font-size: .8rem; text-transform: uppercase; letter-spacing: .02em; }
 .review #retry-turn { margin-top: 8px; text-align: center; }
+
+/* Counter Split View (180° Flipped Customer Display) & Header Toggle */
+.counter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  min-height: 32px;
+  padding: 5px 11px;
+  border: 1.5px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: .76rem;
+  font-weight: 800;
+  letter-spacing: -.01em;
+}
+.counter-pill[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: #213322;
+  color: var(--accent);
+}
+
+.customer-card {
+  margin-bottom: 14px;
+  padding: 15px 18px;
+  border: 2px solid var(--border);
+  border-radius: 24px;
+  background: var(--surface);
+  transition: border-color .24s ease, background-color .24s ease;
+}
+.customer-card:not([hidden]) {
+  animation: card-enter .26s var(--ease-spring) both;
+}
+.customer-card-inner {
+  transform: rotate(180deg);
+  text-align: center;
+}
+.customer-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: .78rem;
+  font-weight: 850;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+}
+.customer-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #61746b;
+  transition: background-color .22s ease, transform .25s var(--ease-pop);
+}
+#customer-text {
+  margin: 0;
+  font-size: clamp(1.15rem, 4.6vw, 1.42rem);
+  font-weight: 800;
+  line-height: 1.3;
+  letter-spacing: -.02em;
+  color: #f4f8f1;
+  overflow-wrap: anywhere;
+}
+.customer-card[data-state="ready"],
+.customer-card[data-state="your-turn"] {
+  border-color: var(--accent);
+  background: #1a291f;
+}
+.customer-card[data-state="ready"] .customer-dot,
+.customer-card[data-state="your-turn"] .customer-dot {
+  background: var(--accent);
+  transform: scale(1.18);
+}
+.customer-card[data-state="your-turn"] .customer-label {
+  color: var(--accent);
+}
+.customer-card[data-state="speaking"] {
+  border-color: var(--mint);
+  background: #172b25;
+}
+.customer-card[data-state="speaking"] .customer-dot {
+  background: var(--mint);
+}
+.customer-card[data-state="speaking"] .customer-label {
+  color: var(--mint);
+}
+.customer-card[data-state="working"] {
+  border-color: #5c4f26;
+}
+.customer-card[data-state="working"] .customer-dot {
+  background: var(--amber);
+}
+
+/* Collapsible Counter Options & Offline Drawer */
+.settings-drawer {
+  margin-top: 16px;
+  border: 1.5px solid var(--border);
+  border-radius: 22px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.settings-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 18px;
+  cursor: pointer;
+  list-style: none;
+  font-size: .88rem;
+  font-weight: 800;
+  color: #e6efe2;
+  user-select: none;
+}
+.settings-summary::-webkit-details-marker { display: none; }
+.drawer-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: .78rem;
+  font-weight: 700;
+}
+.drawer-meta::after {
+  content: "▾";
+  font-size: .85rem;
+  transition: transform .22s var(--ease-spring);
+}
+.settings-drawer[open] .drawer-meta::after {
+  transform: rotate(180deg);
+}
+.settings-body {
+  padding: 2px 16px 16px;
+  border-top: 1.5px solid var(--border);
+}
+.setting-group {
+  margin-top: 12px;
+}
+.setting-row-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.setting-title {
+  font-size: .8rem;
+  font-weight: 800;
+  letter-spacing: .025em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.chime-pill {
+  width: auto;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1.5px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: .72rem;
+  font-weight: 800;
+}
+.chime-pill[aria-pressed="true"] {
+  border-color: #466335;
+  background: #1e2f20;
+  color: var(--accent);
+}
+.settings-body .voice-studio {
+  margin-top: 10px;
+  padding: 13px 14px 12px;
+  background: var(--surface-2);
+}
+.settings-body .voice-chip {
+  background: var(--surface);
+}
+.settings-body .voice-chip[aria-pressed="true"] {
+  background: #223526;
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
