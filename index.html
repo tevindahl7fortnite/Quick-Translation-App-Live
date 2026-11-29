@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101617">
+  <meta name="apple-mobile-web-app-title" content="Easy Translater">
+  <meta name="description" content="Hands-free English and Spanish voice translation.">
+  <title>Easy Translater</title>
+  <link rel="icon" type="image/png" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <div class="languages">English <span aria-hidden="true">↔</span> Español</div>
+    </header>
+    <section class="panel" aria-labelledby="title">
+      <h1 id="title">Easy Translater</h1>
+      <div class="mic" id="mic" data-phase="idle" aria-hidden="true">
+        <div class="halo"></div>
+        <div class="wave"><i></i><i></i><i></i><i></i><i></i></div>
+        <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3m-3 0h6"/></svg>
+      </div>
+      <p id="status" role="status">Ready to listen</p>
+      <p id="instruction">Tap Start listening. Speak one at a time, then pause for the translation.</p>
+      <label class="spoken-language" for="spoken-language">
+        <span>Spoken language</span>
+        <select id="spoken-language">
+          <option value="auto">Auto detect</option>
+          <option value="es" lang="es">Español</option>
+          <option value="en">English</option>
+        </select>
+      </label>
+      <button id="toggle" type="button">Start listening</button>
+      <div id="turn-review" class="caption review" hidden>
+        <div id="review-choices"></div>
+        <button id="retry-turn" type="button">Try again</button>
+      </div>
+      <div id="live-caption" class="caption live-card" hidden>
+        <div class="live-block">
+          <p class="label label-row"><span id="caption-source-label">Words heard</span><span id="caption-badge" class="badge" hidden>Corrected</span></p>
+          <p id="caption-text"></p>
+        </div>
+        <div id="live-translation-block" class="live-block result" hidden>
+          <p class="label" id="caption-target-label">Live translation</p>
+          <p id="caption-translation"></p>
+        </div>
+      </div>
+    </section>
+    <section id="transcript" aria-labelledby="transcript-title" hidden>
+      <h2 id="transcript-title">Conversation transcript</h2>
+      <ol id="turns"></ol>
+    </section>
+    <section class="offline" aria-label="Offline setup">
+      <button id="offline-download" type="button" hidden>Download for offline use</button>
+      <progress id="offline-progress" aria-label="Offline download progress" hidden></progress>
+      <p id="offline-status" role="status"></p>
+    </section>
+    <section class="offline" aria-label="Natural voices">
+      <button id="natural-voice-download" type="button" hidden>Download natural voices</button>
+      <progress id="natural-voice-progress" aria-label="Voice download progress" hidden></progress>
+      <p id="natural-voice-status" role="status"></p>
+    </section>
+    <template id="turn-template">
+      <li class="turn">
+        <div>
+          <p class="label label-row"><span data-source-label></span><span class="badge" data-turn-badge hidden>Corrected</span></p>
+          <p data-source-text></p>
+        </div>
+        <div class="result">
+          <p class="label" data-target-label></p>
+          <p data-target-text></p>
+        </div>
+      </li>
+    </template>
+  </main>
+</body>
+</html>

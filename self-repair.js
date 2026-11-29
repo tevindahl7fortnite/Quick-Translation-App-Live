@@ -1,0 +1,264 @@
+// Detects and resolves spoken self-corrections (repairs) in English and Spanish,
+// both mid-utterance and as an immediate follow-up turn, while preserving contrastive negations
+// such as "I paid fifteen dollars, not fifty."
+
+const WORD_NUMBERS_EN = new Set([
+  'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+  'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen',
+  'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety', 'hundred', 'thousand',
+]);
+const WORD_NUMBERS_ES = new Set([
+  'cero', 'un', 'uno', 'una', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez',
+  'once', 'doce', 'trece', 'catorce', 'quince', 'dieciseis', 'diecisiete', 'dieciocho', 'diecinueve',
+  'veinte', 'veintiuno', 'veintidos', 'veintitres', 'veinticuatro', 'veinticinco', 'treinta', 'cuarenta',
+  'cincuenta', 'sesenta', 'setenta', 'ochenta', 'noventa', 'cien', 'ciento', 'doscientos', 'mil',
+]);
+const SIZES_EN = new Set(['xs', 'small', 'medium', 'large', 'xl', 'xxl', 'smaller', 'larger', 'bigger']);
+const SIZES_ES = new Set(['chica', 'chico', 'pequena', 'pequeno', 'mediana', 'mediano', 'grande', 'extra']);
+const COLORS_EN = new Set(['red', 'blue', 'black', 'white', 'green', 'yellow', 'pink', 'purple', 'orange', 'brown', 'gray', 'grey', 'beige']);
+const COLORS_ES = new Set(['rojo', 'roja', 'azul', 'negro', 'negra', 'blanco', 'blanca', 'verde', 'amarillo', 'amarilla', 'rosa', 'morado', 'morada', 'gris', 'cafe', 'marron', 'beige']);
+const ACTIONS_EN = new Set(['return', 'exchange', 'refund', 'buy', 'keep', 'try', 'pay', 'cancel']);
+const ACTIONS_ES = new Set(['devolver', 'cambiar', 'cambiarlo', 'cambiarla', 'devolverlo', 'devolverla', 'comprar', 'llevar', 'probar', 'pagar', 'cancelar']);
+const UNITS_EN = new Set(['dollar', 'dollars', 'cent', 'cents', 'bag', 'bags', 'size', 'shirt', 'shirts', 'pair', 'pairs', 'item', 'items', 'percent']);
+const UNITS_ES = new Set(['dolar', 'dolares', 'centavo', 'centavos', 'bolsa', 'bolsas', 'talla', 'camisa', 'camisas', 'par', 'pares', 'articulo', 'articulos', 'porciento']);
+
+const CLAUSE_START_EN = /^(?:i|i'm|i'll|i'd|i've|we|we're|you|you're|can|could|would|do|does|did|where|where's|what|what's|how|please|give|let's|it's|that's|this|there's|my|your)\b/iu;
+const CLAUSE_START_ES = /^(?:¿|quiero|puedo|puede|necesito|busco|dame|deme|me|donde|dónde|cuanto|cuánto|como|cómo|tiene|tienen|hay|es|son|esta|está|pague|pagué|disculpe|por\s+favor|solo)\b/iu;
+
+const RESTART_EN = /(?:^|[\s,;.—–-]+)(?:never\s*mind|scratch\s+that|forget\s+that|forget\s+it|start\s+over)(?:[\s,;.—–-]+|$)/giu;
+const RESTART_ES = /(?:^|[\s,;.—–-]+)(?:olv[ií]dalo|olvid[ae]\s+eso|borra\s+eso|empiezo\s+de\s+nuevo)(?:[\s,;.—–-]+|$)/giu;
+
+const REPAIR_EN = new RegExp(
+  '(?:(?:[\\s,;.—–-]+)(?:'
+  + '(?:(?:wait|weight|no)[,\\s]+)?(?:sorry[,\\s]+)?(?:no[,\\s]+)?i\\s+mean(?:t)?'
+  + '|(?:wait|weight)[,\\s]+no(?:[,\\s]+actually)?'
+  + '|no[,\\s]+(?:wait|weight)(?:[,\\s]+actually)?'
+  + '|sorry[,\\s]+no'
+  + '|no[,\\s]+sorry'
+  + '|make\\s+that'
+  + '|or\\s+rather'
+  + '|correction\\s*:'
+  + ')'
+  + '|,\\s+actually(?:,|\\s+(?=(?:a|an|the|\\d|\\$)\\b))'
+  + '|,\\s+no\\s*,(?=\\s*(?:a|an|the|my|your|\\d|\\$|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|small|medium|large|extra|smaller|larger|bigger|exchange|return|refund|credit|cash|card|blue|red|black|white|green|yellow|pink|gray|grey|brown|i|we|where|can|could|do)\\b)'
+  + '|,\\s+no(?=\\s+(?:a|an|the|small|medium|large|extra|smaller|larger|bigger|blue|red|black|white|green|yellow|pink|gray|grey|brown)\\b)'
+  + '|,\\s+sorry\\s*,(?=\\s*(?:a|an|the|my|your|\\d|\\$|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|small|medium|large|extra|smaller|larger|bigger|exchange|return|refund|credit|cash|card|blue|red|black|white|green|yellow|pink|gray|grey|brown)\\b)'
+  + ')(?:[\\s,;.:—–-]+|$)',
+  'giu',
+);
+
+const REPAIR_ES = new RegExp(
+  '(?:(?:[\\s,;.—–-]+)(?:'
+  + '(?:(?:espera|no)[,\\s]+)?(?:perd[oó]n[,\\s]+)?(?:no[,\\s]+)?(?:quise\\s+decir|quiero\\s+decir)'
+  + '|(?:perd[oó]n|espera)[,\\s]+(?:no[,\\s]+)?(?:digo|mejor)'
+  + '|espera[,\\s]+no\\b'
+  + '|no[,\\s]+espera\\b'
+  + '|perd[oó]n[,\\s]+no\\b'
+  + '|no[,\\s]+perd[oó]n\\b'
+  + '|no[,\\s]+mejor\\b'
+  + '|mejor\\s+dicho'
+  + '|o\\s+mejor\\b'
+  + '|o\\s+sea\\b'
+  + ')'
+  + '|,\\s+digo\\b'
+  + '|,\\s+perd[oó]n\\s*,(?=\\s*(?:un|una|el|la|los|las|mi|tu|su|\\d|\\$|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|quince|veinte|veinticinco|treinta|cuarenta|cincuenta|cien|chica|chico|pequeñ[oa]|mediana|mediano|grande|cambiar|devolver|probador|recibo|efectivo|tarjeta|azul|rojo|roja|negro|negra|blanco|blanca|verde)\\b)'
+  + ')(?:[\\s,;.:—–-]+|$)',
+  'giu',
+);
+
+const FOLLOWUP_EN = /^(?:(?:wait|no)[,\s]+)?(?:(?:sorry)[,\s]+)?(?:no[,\s]+)?(?:i\s+mean(?:t)?|actually|make\s+that|or\s+rather|correction\s*:)\b[\s,;.:—–-]*(.+)$/iu;
+const FOLLOWUP_EN_ALT = /^(?:wait[,\s]+no|no[,\s]+wait|sorry[,\s]+no|no[,\s]+sorry|never\s*mind|scratch\s+that|forget\s+that|sorry\s*,)[,.:;\s—–-]+(.+)$/iu;
+
+const FOLLOWUP_ES = /^(?:(?:espera|no)[,\s]+)?(?:(?:perd[oó]n)[,\s]+)?(?:no[,\s]+)?(?:quise\s+decir|quiero\s+decir|digo|mejor\s+dicho|o\s+mejor|o\s+sea)\b[\s,;.:—–-]*(.+)$/iu;
+const FOLLOWUP_ES_ALT = /^(?:espera[,\s]+no|no[,\s]+espera|perd[oó]n[,\s]+no|no[,\s]+perd[oó]n|no[,\s]+mejor|olv[ií]dalo|perd[oó]n\s*,)[,.:;\s—–-]+(.+)$/iu;
+
+function normWord(word) {
+  return word.toLowerCase().normalize('NFD').replace(/[\p{M}¿¡.,!?;:"'()—–-]/gu, '');
+}
+
+function isNumberToken(raw, language) {
+  if (/^\$?\d+(?:[.,]\d+)?%?$/u.test(raw.replace(/[.,!?]$/u, ''))) return true;
+  const w = normWord(raw);
+  return (language === 'es' ? WORD_NUMBERS_ES : WORD_NUMBERS_EN).has(w);
+}
+
+function tokenCategory(raw, language) {
+  if (isNumberToken(raw, language)) return 'number';
+  const w = normWord(raw);
+  if ((language === 'es' ? SIZES_ES : SIZES_EN).has(w)) return 'size';
+  if ((language === 'es' ? COLORS_ES : COLORS_EN).has(w)) return 'color';
+  if ((language === 'es' ? ACTIONS_ES : ACTIONS_EN).has(w)) return 'action';
+  return null;
+}
+
+function isUnitToken(raw, language) {
+  return (language === 'es' ? UNITS_ES : UNITS_EN).has(normWord(raw));
+}
+
+function stripTrailingPunct(text) {
+  return text.replace(/[\s,;.:?!—–-]+$/u, '').trim();
+}
+
+function formatSentence(text, leftOriginal, rightOriginal, language, isFullReplacement = false) {
+  let out = text.replace(/\s+/gu, ' ').replace(/\s+([.,!?])/gu, '$1').trim();
+  if (!out) return '';
+  const leftQ = leftOriginal.trim().endsWith('?');
+  const rightQ = rightOriginal.trim().endsWith('?');
+  const rightEx = rightOriginal.trim().endsWith('!');
+  const isQuestion = rightQ || (!isFullReplacement && leftQ);
+  const isExclaim = !isQuestion && rightEx;
+  if (isQuestion) {
+    out = out.replace(/[.!?,;:]+$/u, '') + '?';
+  } else if (isExclaim) {
+    out = out.replace(/[.!?,;:]+$/u, '') + '!';
+  } else if (!/[.!?]$/.test(out)) {
+    const end = rightOriginal.trim().match(/[.!?]$/)?.[0] ?? leftOriginal.trim().match(/[.!?]$/)?.[0] ?? '';
+    if (end) out += end;
+  }
+  if (language === 'es' && out.endsWith('?') && !out.includes('¿')) {
+    out = '¿' + out;
+  }
+  // Capitalize first letter (after optional ¿ or ¡).
+  out = out.replace(/^([¿¡]?)(\p{L})/u, (_, p, ch) => p + ch.toUpperCase());
+  return out;
+}
+
+function spliceRepair(leftRaw, rightRaw, language) {
+  const leftClean = stripTrailingPunct(leftRaw);
+  const rightClean = rightRaw.replace(/^[\s,;.:—–-]+/u, '').trim();
+  if (!rightClean) return leftRaw.trim();
+  if (!leftClean) return formatSentence(rightClean, '', rightClean, language, true);
+
+  // If left has multiple sentences, only repair the final sentence unless full restart.
+  const sentenceSplit = leftRaw.trim().match(/^([\s\S]*?[.!?]\s+)([^.!?]+[.!?]?)$/u);
+  const priorSentences = sentenceSplit ? sentenceSplit[1] : '';
+  const activeLeftRaw = sentenceSplit ? sentenceSplit[2].trim() : leftRaw.trim();
+  const activeLeft = stripTrailingPunct(activeLeftRaw);
+
+  const clauseStart = language === 'es' ? CLAUSE_START_ES : CLAUSE_START_EN;
+  const leftWords = activeLeft.split(/\s+/u);
+  const rightWords = rightClean.split(/\s+/u);
+
+  // 1. If the correction is itself a complete clause, replace the active clause directly.
+  if (rightWords.length >= 2 && clauseStart.test(rightClean)) {
+    return priorSentences + formatSentence(rightClean, activeLeftRaw, rightClean, language, true);
+  }
+
+  // 2. Leading anchor-word alignment (e.g. "I want a medium" + "a large" -> "I want a large").
+  const firstRightNorm = normWord(rightWords[0]);
+  if (firstRightNorm) {
+    const searchStart = Math.max(0, leftWords.length - 6);
+    for (let i = leftWords.length - 1; i >= searchStart; i--) {
+      if (normWord(leftWords[i]) === firstRightNorm) {
+        const merged = [...leftWords.slice(0, i), ...rightWords].join(' ');
+        return priorSentences + formatSentence(merged, activeLeftRaw, rightClean, language);
+      }
+    }
+  }
+
+  // 3. Trailing shared-noun alignment (e.g. "It's fifteen dollars" + "fifty dollars" -> "It's fifty dollars").
+  const lastLeftNorm = normWord(leftWords[leftWords.length - 1]);
+  const lastRightNorm = normWord(rightWords[rightWords.length - 1]);
+  if (rightWords.length >= 2 && lastLeftNorm && lastLeftNorm === lastRightNorm) {
+    const cut = Math.max(0, leftWords.length - rightWords.length);
+    const merged = [...leftWords.slice(0, cut), ...rightWords].join(' ');
+    return priorSentences + formatSentence(merged, activeLeftRaw, rightClean, language);
+  }
+
+  // 4. Semantic category slot replacement (numbers, sizes, colors, retail actions).
+  const rightCat = tokenCategory(rightWords[0], language);
+  if (rightCat) {
+    const searchStart = Math.max(0, leftWords.length - 6);
+    for (let i = leftWords.length - 1; i >= searchStart; i--) {
+      if (tokenCategory(leftWords[i], language) === rightCat) {
+        // Preserve trailing unit in left if right is a bare number (e.g. "fifteen dollars" + "fifty." -> "fifty dollars.").
+        const leftHasTrailingUnit = i + 1 < leftWords.length && isUnitToken(leftWords[i + 1], language);
+        const rightHasUnit = rightWords.length > 1 && isUnitToken(rightWords[rightWords.length - 1], language);
+        const suffix = (leftHasTrailingUnit && !rightHasUnit) ? leftWords.slice(i + 1) : [];
+        const cleanRightWords = suffix.length
+          ? rightWords.map((w, idx) => idx === rightWords.length - 1 ? stripTrailingPunct(w) : w)
+          : rightWords;
+        const merged = [...leftWords.slice(0, i), ...cleanRightWords, ...suffix].join(' ');
+        return priorSentences + formatSentence(merged, activeLeftRaw, rightClean, language);
+      }
+    }
+  }
+
+  // 5. Fallback: replace matching tail length while preserving leading subject/verb when possible.
+  const replaceCount = Math.min(rightWords.length, Math.max(1, leftWords.length - 1));
+  const keepCount = Math.max(0, leftWords.length - replaceCount);
+  const merged = [...leftWords.slice(0, keepCount), ...rightWords].join(' ');
+  return priorSentences + formatSentence(merged, activeLeftRaw, rightClean, language);
+}
+
+/**
+ * Resolves explicit mid-utterance self-corrections in English or Spanish.
+ * Returns { text, corrected, raw }.
+ */
+export function applySelfCorrection(text, language = 'en') {
+  const raw = text?.trim() ?? '';
+  if (!raw) return { text: '', corrected: false, raw: '' };
+
+  let current = raw;
+  let corrected = false;
+
+  // Step 1: Full-utterance restart markers (take the last restart that has replacement text after it).
+  const restartRe = language === 'es' ? RESTART_ES : RESTART_EN;
+  restartRe.lastIndex = 0;
+  let match;
+  let lastRestartEnd = -1;
+  while ((match = restartRe.exec(current)) !== null) {
+    const after = current.slice(match.index + match[0].length).trim();
+    const before = current.slice(0, match.index).trim();
+    if (before && after) lastRestartEnd = match.index + match[0].length;
+  }
+  if (lastRestartEnd > 0) {
+    const after = current.slice(lastRestartEnd).trim();
+    current = formatSentence(after, '', after, language);
+    corrected = true;
+  }
+
+  // Step 2: Mid-sentence repair markers (resolve up to 3 chained repairs left-to-right).
+  const repairRe = language === 'es' ? REPAIR_ES : REPAIR_EN;
+  for (let pass = 0; pass < 3; pass++) {
+    repairRe.lastIndex = 0;
+    const hit = repairRe.exec(current);
+    if (!hit) break;
+    const left = current.slice(0, hit.index);
+    const right = current.slice(hit.index + hit[0].length).trim();
+    if (!left.trim() || !right) break;
+    current = spliceRepair(left, right, language);
+    corrected = true;
+  }
+
+  return { text: current, corrected, raw };
+}
+
+/**
+ * Detects when a new utterance immediately after a previous turn in the same language
+ * is a verbal correction to that previous turn (e.g. "Sorry, I mean a large.").
+ * Returns { text, corrected: true } or null if it is a normal independent turn.
+ */
+export function applyFollowUpCorrection(previousText, currentText, language = 'en') {
+  const prev = previousText?.trim() ?? '';
+  const curr = currentText?.trim() ?? '';
+  if (!prev || !curr) return null;
+
+  const primaryRe = language === 'es' ? FOLLOWUP_ES : FOLLOWUP_EN;
+  const altRe = language === 'es' ? FOLLOWUP_ES_ALT : FOLLOWUP_EN_ALT;
+  const hit = curr.match(primaryRe) ?? curr.match(altRe);
+  if (!hit) return null;
+
+  const replacement = hit[1]?.trim();
+  if (!replacement || !/[\p{L}\p{N}]/u.test(replacement)) return null;
+
+  // Full restart follow-up ("Never mind, I want a refund." / "Olvídalo, me llevo la azul.")
+  if (/^(?:never\s*mind|scratch\s+that|forget\s+that|olv[ií]dalo)\b/iu.test(curr)) {
+    return { text: formatSentence(replacement, '', replacement, language), corrected: true };
+  }
+
+  // Otherwise splice the correction onto the previous turn, then also resolve any chained repairs inside it.
+  const spliced = spliceRepair(prev, replacement, language);
+  const chained = applySelfCorrection(spliced, language);
+  return { text: chained.text, corrected: true };
+}

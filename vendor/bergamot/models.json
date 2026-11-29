@@ -1,0 +1,36 @@
+{
+  "enes": {
+    "model": {
+      "name": "https://huggingface.co/midudev/firefox-translations/resolve/6f6acd72c26975a06a8e61b72d1fbacbd184c23f/en-es/model.enes.intgemm.alphas.bin",
+      "size": 31561787,
+      "expectedSha256Hash": "3b1c399511c01c84c36fae5c0524df44096288efdc8236e182b5c97d7ad2244c"
+    },
+    "lex": {
+      "name": "https://huggingface.co/midudev/firefox-translations/resolve/6f6acd72c26975a06a8e61b72d1fbacbd184c23f/en-es/lex.50.50.enes.s2t.bin",
+      "size": 4198436,
+      "expectedSha256Hash": "7d51237c0a07027dcd61643cfbbb0f8c48597d19907ef53d2cae9d6bec2cf25c"
+    },
+    "vocab": {
+      "name": "https://huggingface.co/midudev/firefox-translations/resolve/6f6acd72c26975a06a8e61b72d1fbacbd184c23f/en-es/vocab.enes.spm",
+      "size": 816054,
+      "expectedSha256Hash": "5ae254fa9b15aa182e70fd2a6186b1333c63a29a48043a9224c6aa4fcac058ad"
+    }
+  },
+  "esen": {
+    "model": {
+      "name": "https://huggingface.co/midudev/firefox-translations/resolve/6f6acd72c26975a06a8e61b72d1fbacbd184c23f/es-en/model.esen.intgemm.alphas.bin",
+      "size": 31561787,
+      "expectedSha256Hash": "4aed7734152ae0045d1a69ae49c86cfda18f53c61f90e95e1d1de1c7c7c3b033"
+    },
+    "lex": {
+      "name": "https://huggingface.co/midudev/firefox-translations/resolve/6f6acd72c26975a06a8e61b72d1fbacbd184c23f/es-en/lex.50.50.esen.s2t.bin",
+      "size": 4636248,
+      "expectedSha256Hash": "e2610211d3b9577d012638fe7e7e74ed7b4b708ce96b9e792e67c282a6492daa"
+    },
+    "vocab": {
+      "name": "https://huggingface.co/midudev/firefox-translations/resolve/6f6acd72c26975a06a8e61b72d1fbacbd184c23f/en-es/vocab.enes.spm",
+      "size": 816054,
+      "expectedSha256Hash": "5ae254fa9b15aa182e70fd2a6186b1333c63a29a48043a9224c6aa4fcac058ad"
+    }
+  }
+}
