@@ -1,84 +1,279 @@
-import { dataCacheName, voiceModels } from './assets.js';
+import { dataCacheName, defaultVoiceProfile, legacyVoiceModels, voiceProfiles } from './assets.js';
 
-const voices = new Map();
+const MAX_HOT_VOICES = 2;
+const voices = new Map(); // url -> { url, config, session }
 const loadingVoices = new Map();
 const segmenters = new Map();
 
 function getSentences(text, language) {
-  if (typeof Intl.Segmenter !== 'function') return [text];
+  const trimmed = text?.trim() ?? '';
+  if (!trimmed) return [];
+  if (typeof Intl.Segmenter !== 'function') return [trimmed];
   let segmenter = segmenters.get(language);
   if (!segmenter) {
     segmenter = new Intl.Segmenter(language, { granularity: 'sentence' });
     segmenters.set(language, segmenter);
   }
-  return Array.from(segmenter.segment(text), item => item.segment);
+  return Array.from(segmenter.segment(trimmed), item => item.segment.trim()).filter(Boolean);
 }
 
-export async function warmNaturalVoiceModel(language, { Session }) {
-  if (!language || voices.has(language)) return voices.get(language);
-  if (loadingVoices.has(language)) return loadingVoices.get(language);
+// Split a sentence into prosodic sub-clauses while preserving internal commas/colons/dashes
+// so Piper VITS renders natural human breath pauses and pitch resets instead of rushing flatly.
+export function splitProsodicClauses(sentence) {
+  const parts = [];
+  const pattern = /([,;:—–]+)(?=\s|$)/gu;
+  let lastIndex = 0;
+  let match;
+  while ((match = pattern.exec(sentence)) !== null) {
+    const chunk = sentence.slice(lastIndex, match.index).trim();
+    const rawMark = match[1];
+    const mark = rawMark.includes(';') ? ';' : rawMark.includes(':') ? ':' : ',';
+    if (chunk) parts.push({ text: chunk, pauseMark: mark });
+    lastIndex = match.index + match[0].length;
+  }
+  const tail = sentence.slice(lastIndex).trim();
+  if (tail) {
+    const endPunct = tail.match(/[.!?]+$/u)?.[0]?.[0] ?? '.';
+    const cleanTail = tail.replace(/[.!?;:,—–]+$/u, '').trim();
+    if (cleanTail) parts.push({ text: cleanTail, endMark: endPunct });
+  } else if (parts.length) {
+    parts[parts.length - 1].endMark = '.';
+    delete parts[parts.length - 1].pauseMark;
+  }
+  return parts;
+}
+
+export function buildSentencePhonemeIds(sentence, config, phonemizer) {
+  const map = config.phoneme_id_map;
+  const pad = map._ ?? [0];
+  const ids = [...(map['^'] ?? []), ...pad];
+  const clauses = splitProsodicClauses(sentence);
+
+  for (let i = 0; i < clauses.length; i++) {
+    const { text, pauseMark, endMark } = clauses[i];
+    const cleanInput = text.replace(/[¿¡"«»()]/gu, '').trim();
+    if (!cleanInput) continue;
+
+    const ipa = phonemizer.synthesize_ipa(cleanInput).ipa.trim().normalize('NFD').replaceAll('_', '');
+    for (const ch of ipa) {
+      const tokens = map[ch];
+      if (tokens) ids.push(...tokens, ...pad);
+    }
+
+    if (pauseMark) {
+      const pTok = map[pauseMark] ?? map[','];
+      if (pTok) ids.push(...pTok, ...pad);
+      const spTok = map[' '];
+      if (spTok && i < clauses.length - 1) ids.push(...spTok, ...pad);
+    } else if (endMark) {
+      const eTok = map[endMark] ?? map['.'];
+      if (eTok) ids.push(...eTok, ...pad);
+    }
+  }
+
+  if (map.$) ids.push(...map.$);
+  return ids;
+}
+
+// Studio warmth post-processing: removes DC offset, tames HiFi-GAN 9-11 kHz metallic sizzle,
+// applies click-free raised-cosine fades, and normalizes to a warm, unclipped vocal level.
+export function polishVoiceAudio(rawSamples, sampleRate = 22050) {
+  const n = rawSamples.length;
+  if (!n) return rawSamples;
+
+  // Trim extreme leading/trailing near-zero VITS padding while keeping natural air
+  let start = 0;
+  let end = n;
+  while (start < n - 64 && Math.abs(rawSamples[start]) < 0.0006) start++;
+  while (end > start + 64 && Math.abs(rawSamples[end - 1]) < 0.0006) end--;
+  start = Math.max(0, start - Math.round(sampleRate * 0.008));
+  end = Math.min(n, end + Math.round(sampleRate * 0.014));
+
+  const len = end - start;
+  const out = new Float32Array(len);
+
+  let sum = 0;
+  for (let i = 0; i < len; i++) sum += rawSamples[start + i];
+  const dc = sum / len;
+
+  // Gentle 1-pole warmth roll-off at 8.8 kHz removes ultrasonic VITS vocoder fizz
+  const fc = Math.min(8800, sampleRate * 0.43);
+  const alpha = 1 - Math.exp((-2 * Math.PI * fc) / sampleRate);
+  let lp = 0;
+  let peak = 0;
+  for (let i = 0; i < len; i++) {
+    const x = rawSamples[start + i] - dc;
+    lp += alpha * (x - lp);
+    out[i] = lp;
+    const a = Math.abs(lp);
+    if (a > peak) peak = a;
+  }
+
+  // Normalize to natural conversational loudness (~ -1.6 dBFS ceiling with soft knee)
+  const targetGain = peak > 0.01 ? Math.min(1.8, 0.82 / peak) : 1.0;
+  const fadeIn = Math.min(Math.round(sampleRate * 0.010), Math.floor(len / 4));
+  const fadeOut = Math.min(Math.round(sampleRate * 0.016), Math.floor(len / 4));
+
+  for (let i = 0; i < len; i++) {
+    let env = targetGain;
+    if (i < fadeIn) {
+      env *= 0.5 * (1 - Math.cos((Math.PI * i) / fadeIn));
+    } else if (i >= len - fadeOut) {
+      const rem = len - 1 - i;
+      env *= 0.5 * (1 - Math.cos((Math.PI * rem) / fadeOut));
+    }
+    let s = out[i] * env;
+    // Smooth soft-knee saturation above 0.84 so peaks never clip harshly
+    if (s > 0.84) s = 0.84 + 0.14 * Math.tanh((s - 0.84) / 0.14);
+    else if (s < -0.84) s = -0.84 + 0.14 * Math.tanh((s + 0.84) / 0.14);
+    out[i] = s;
+  }
+
+  return out;
+}
+
+async function resolveCachedVoiceSpec(language, voiceId = defaultVoiceProfile) {
+  const cache = await caches.open(dataCacheName);
+  const requestedProfile = voiceProfiles[voiceId] ?? voiceProfiles[defaultVoiceProfile];
+  const candidates = [
+    requestedProfile?.[language],
+    ...Object.values(voiceProfiles)
+      .filter(p => p.id !== requestedProfile?.id)
+      .map(p => p[language]),
+    legacyVoiceModels[language] ? { url: legacyVoiceModels[language], speakerId: 0 } : null,
+  ].filter(Boolean);
+
+  for (const spec of candidates) {
+    const [model, configFile] = await Promise.all([
+      cache.match(spec.url),
+      cache.match(spec.url + '.json'),
+    ]);
+    if (model && configFile) {
+      return { ...spec, model, configFile };
+    }
+  }
+  return undefined;
+}
+
+async function evictIfNeeded(keepUrl) {
+  while (voices.size >= MAX_HOT_VOICES) {
+    const oldestKey = voices.keys().next().value;
+    if (!oldestKey || oldestKey === keepUrl) break;
+    const old = voices.get(oldestKey);
+    voices.delete(oldestKey);
+    await old?.session?.release?.().catch(() => {});
+  }
+}
+
+export async function warmNaturalVoiceModel(language, { Session, voiceId = defaultVoiceProfile }) {
+  if (!language) return undefined;
+  const resolved = await resolveCachedVoiceSpec(language, voiceId);
+  if (!resolved) return undefined;
+  const { url, speakerId, model, configFile } = resolved;
+
+  if (voices.has(url)) {
+    const hit = voices.get(url);
+    voices.delete(url);
+    voices.set(url, hit);
+    return { ...hit, speakerId };
+  }
+  if (loadingVoices.has(url)) {
+    const entry = await loadingVoices.get(url);
+    return entry ? { ...entry, speakerId } : undefined;
+  }
 
   const job = (async () => {
-    const url = voiceModels[language];
-    if (!url) return undefined;
-    const cache = await caches.open(dataCacheName);
-    const [model, configFile] = await Promise.all([cache.match(url), cache.match(url + '.json')]);
-    if (!model || !configFile) return undefined;
+    await evictIfNeeded(url);
     const config = await configFile.json();
     const bytes = new Uint8Array(await model.arrayBuffer());
     let session;
     try {
       session = await Session.create(bytes, { executionProviders: ['wasm'] });
-    } catch (error) {
-      // Low-memory fallback: release the other cached voice session and retry once.
-      for (const [otherLang, entry] of voices) {
-        if (otherLang !== language) {
-          await entry.session.release().catch(() => {});
-          voices.delete(otherLang);
-        }
+    } catch {
+      for (const [k, v] of voices) {
+        await v.session.release().catch(() => {});
+        voices.delete(k);
       }
       session = await Session.create(bytes, { executionProviders: ['wasm'] });
     }
-    const entry = { language, config, session };
-    voices.set(language, entry);
+    const entry = { url, language, config, session };
+    voices.set(url, entry);
     return entry;
   })().finally(() => {
-    loadingVoices.delete(language);
+    loadingVoices.delete(url);
   });
 
-  loadingVoices.set(language, job);
-  return job;
+  loadingVoices.set(url, job);
+  const entry = await job;
+  return entry ? { ...entry, speakerId } : undefined;
 }
 
-export async function synthesizeNatural(text, language, { Tensor, Session, phonemizer }) {
-  const active = voices.get(language) ?? await warmNaturalVoiceModel(language, { Session });
+export async function synthesizeNatural(text, language, { Tensor, Session, phonemizer, voiceId = defaultVoiceProfile }) {
+  const active = await warmNaturalVoiceModel(language, { Session, voiceId });
   if (!active) return;
 
-  const { config, session } = active;
+  const { config, session, speakerId = 0 } = active;
+  const sampleRate = config.audio?.sample_rate ?? 22050;
   phonemizer.set_voice(config.espeak.voice);
-  const ids = [...config.phoneme_id_map['^'], ...config.phoneme_id_map._];
+
   const sentences = getSentences(text, language);
-  for (const [index, clause] of sentences.entries()) {
-    const ipa = phonemizer.synthesize_ipa(clause).ipa.trim().normalize('NFD').replaceAll('_', '');
-    const punctuation = clause.trim().match(/[.!?;:]$/u)?.[0] ?? '.';
-    for (const phoneme of ipa + punctuation + (index < sentences.length - 1 ? ' ' : '')) {
-      const tokens = config.phoneme_id_map[phoneme];
-      if (tokens) ids.push(...tokens, ...config.phoneme_id_map._);
+  if (!sentences.length) return;
+
+  // Tuned VITS inference parameters for warmer, less buzzy, relaxed human articulation
+  const noiseScale = Math.min(config.inference?.noise_scale ?? 0.667, 0.62);
+  const lengthScale = (config.inference?.length_scale ?? 1.0) * 1.03;
+  const noiseW = Math.min(config.inference?.noise_w ?? 0.8, 0.72);
+  const multiSpeaker = (config.num_speakers ?? 1) > 1;
+  const pauseSamples = Math.round(sampleRate * 0.13); // Natural 130 ms breath between sentences
+
+  const renderedChunks = [];
+  let totalLength = 0;
+
+  for (let i = 0; i < sentences.length; i++) {
+    const ids = buildSentencePhonemeIds(sentences[i], config, phonemizer);
+    if (ids.length <= 3) continue;
+
+    const input = new Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length]).ort_tensor;
+    const inputLengths = new Tensor('int64', BigInt64Array.of(BigInt(ids.length)), [1]).ort_tensor;
+    const scales = new Tensor('float32', Float32Array.of(noiseScale, lengthScale, noiseW), [3]).ort_tensor;
+    const sid = multiSpeaker
+      ? new Tensor('int64', BigInt64Array.of(BigInt(speakerId)), [1]).ort_tensor
+      : undefined;
+
+    let output;
+    try {
+      const feeds = sid
+        ? { input, input_lengths: inputLengths, scales, sid }
+        : { input, input_lengths: inputLengths, scales };
+      output = await session.run(feeds);
+      const polished = polishVoiceAudio(output.output.data, sampleRate);
+      if (polished.length) {
+        if (renderedChunks.length > 0) {
+          renderedChunks.push(new Float32Array(pauseSamples));
+          totalLength += pauseSamples;
+        }
+        renderedChunks.push(polished);
+        totalLength += polished.length;
+      }
+    } finally {
+      output?.output?.dispose?.();
+      input?.dispose?.();
+      inputLengths?.dispose?.();
+      scales?.dispose?.();
+      sid?.dispose?.();
     }
   }
-  ids.push(...config.phoneme_id_map.$);
-  const { noise_scale, length_scale, noise_w } = config.inference;
-  const input = new Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length]).ort_tensor;
-  const inputLengths = new Tensor('int64', BigInt64Array.of(BigInt(ids.length)), [1]).ort_tensor;
-  const scales = new Tensor('float32', Float32Array.of(noise_scale, length_scale, noise_w), [3]).ort_tensor;
-  let output;
-  try {
-    output = await session.run({ input, input_lengths: inputLengths, scales });
-    return { samples: Float32Array.from(output.output.data), sampleRate: config.audio.sample_rate };
-  } finally {
-    output?.output?.dispose?.();
-    input?.dispose?.();
-    inputLengths?.dispose?.();
-    scales?.dispose?.();
+
+  if (!totalLength) return;
+  if (renderedChunks.length === 1) {
+    return { samples: renderedChunks[0], sampleRate };
   }
+
+  const combined = new Float32Array(totalLength);
+  let offset = 0;
+  for (const chunk of renderedChunks) {
+    combined.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return { samples: combined, sampleRate };
 }

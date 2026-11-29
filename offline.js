@@ -1,37 +1,102 @@
 import {
   dataCacheName,
+  defaultVoiceProfile,
+  getVoiceProfileAssets,
   legacyQuickTranslationAssets,
+  legacyVoiceModels,
   modelAssets,
-  naturalVoiceAssets,
   offlineAssets,
   runtime,
   translationAssets,
-  voiceModels,
+  voiceProfiles,
 } from './assets.js';
 
+const VOICE_STORAGE_KEY = 'easy-translater-voice';
 let cachedUrls = new Set();
 const listeners = new Set();
+let selectedVoiceId = readStoredVoice();
+let refreshUiCallback;
+let downloadVoicePackCallback;
+
+function readStoredVoice() {
+  try {
+    const saved = globalThis.localStorage?.getItem(VOICE_STORAGE_KEY);
+    if (saved === 'system' || (saved && voiceProfiles[saved])) return saved;
+  } catch {}
+  return defaultVoiceProfile;
+}
+
+function getStateSnapshot() {
+  return {
+    offlineReady: isOfflineReady(),
+    online: navigator.onLine,
+    selectedVoice: selectedVoiceId,
+    cachedVoices: Object.keys(voiceProfiles).filter(isVoiceProfileCached),
+  };
+}
 
 function notifyListeners() {
-  const state = { offlineReady: isOfflineReady(), online: navigator.onLine };
+  const state = getStateSnapshot();
   for (const fn of listeners) {
     try { fn(state); } catch {}
   }
+}
+
+export function getSelectedVoice() {
+  return selectedVoiceId;
+}
+
+export function setSelectedVoice(voiceId) {
+  const valid = (voiceId === 'system' || voiceProfiles[voiceId]) ? voiceId : defaultVoiceProfile;
+  selectedVoiceId = valid;
+  try {
+    globalThis.localStorage?.setItem(VOICE_STORAGE_KEY, valid);
+  } catch {}
+  refreshUiCallback?.();
+  notifyListeners();
 }
 
 export function isOfflineReady() {
   return offlineAssets.every(url => cachedUrls.has(url));
 }
 
+export function isVoiceProfileCached(profileId = selectedVoiceId) {
+  if (!profileId || profileId === 'system' || !voiceProfiles[profileId]) return false;
+  return getVoiceProfileAssets(profileId).every(url => cachedUrls.has(url));
+}
+
 export function onOfflineStateChange(fn) {
   listeners.add(fn);
-  fn({ offlineReady: isOfflineReady(), online: navigator.onLine });
+  fn(getStateSnapshot());
   return () => listeners.delete(fn);
 }
 
-export function hasNaturalVoice(language) {
-  const model = voiceModels[language];
-  return [model, model + '.json', runtime.espeak, runtime.espeakData].every(url => cachedUrls.has(url));
+export function hasNaturalVoice(language, voiceId = selectedVoiceId) {
+  if (voiceId === 'system') return false;
+  if (!cachedUrls.has(runtime.espeak) || !cachedUrls.has(runtime.espeakData)) return false;
+
+  const profile = voiceProfiles[voiceId] ?? voiceProfiles[defaultVoiceProfile];
+  const preferredUrl = profile?.[language]?.url;
+  if (preferredUrl && cachedUrls.has(preferredUrl) && cachedUrls.has(preferredUrl + '.json')) {
+    return true;
+  }
+
+  // Fallback to any already-downloaded neural voice when offline so speech stays neural
+  if (!navigator.onLine) {
+    for (const other of Object.values(voiceProfiles)) {
+      const u = other[language]?.url;
+      if (u && cachedUrls.has(u) && cachedUrls.has(u + '.json')) return true;
+    }
+    const legacy = legacyVoiceModels[language];
+    if (legacy && cachedUrls.has(legacy) && cachedUrls.has(legacy + '.json')) return true;
+  }
+  return false;
+}
+
+export async function ensureActiveVoiceDownloaded() {
+  if (selectedVoiceId === 'system' || isVoiceProfileCached(selectedVoiceId)) return true;
+  if (!downloadVoicePackCallback) return false;
+  return downloadVoicePackCallback();
 }
 
 export function hasQuickTranslation(source, target) {
@@ -48,24 +113,46 @@ export function hasLegacyTranslation(source, target) {
 
 export function setupOffline() {
   const serviceWorker = navigator.serviceWorker;
-  const packs = [
-    { id: 'offline', assets: offlineAssets, size: 'One-time download · about 200 MB',
-      ready: 'Ready to use offline on this device.' },
-    { id: 'natural-voice', assets: naturalVoiceAssets, size: 'Optional · about 125–150 MB',
-      ready: 'Natural English and Spanish voices are ready.' },
-  ].map(pack => ({
-    ...pack,
-    button: document.querySelector('#' + pack.id + '-download'),
-    status: document.querySelector('#' + pack.id + '-status'),
-    progress: document.querySelector('#' + pack.id + '-progress'),
-  }));
+  const offlinePack = {
+    id: 'offline',
+    getAssets: () => offlineAssets,
+    getButtonLabel: () => 'Download for offline use',
+    getSizeLabel: () => 'One-time download · about 200 MB',
+    getReadyLabel: () => 'Ready to use offline on this device.',
+    button: document.querySelector('#offline-download'),
+    status: document.querySelector('#offline-status'),
+    progress: document.querySelector('#offline-progress'),
+  };
+
+  const voicePack = {
+    id: 'natural-voice',
+    getAssets: () => selectedVoiceId === 'system' ? [] : getVoiceProfileAssets(selectedVoiceId),
+    getButtonLabel: () => {
+      const p = voiceProfiles[selectedVoiceId] ?? voiceProfiles[defaultVoiceProfile];
+      return `Download ${p.label} HD voice`;
+    },
+    getSizeLabel: () => {
+      const p = voiceProfiles[selectedVoiceId] ?? voiceProfiles[defaultVoiceProfile];
+      return p.size;
+    },
+    getReadyLabel: () => {
+      const p = voiceProfiles[selectedVoiceId] ?? voiceProfiles[defaultVoiceProfile];
+      return `${p.label} HD natural voices are ready offline.`;
+    },
+    button: document.querySelector('#natural-voice-download'),
+    status: document.querySelector('#natural-voice-status'),
+    progress: document.querySelector('#natural-voice-progress'),
+  };
+
+  const packs = [offlinePack, voicePack];
   if (!serviceWorker || !window.caches) {
-    packs[0].status.textContent = 'Offline setup is unavailable here. Open the app directly in Safari.';
+    offlinePack.status.textContent = 'Offline setup is unavailable here. Open the app directly in Safari.';
     return;
   }
 
   let downloading = false;
-  for (const pack of packs) showAvailable(pack);
+  syncPackUi();
+
   const registration = serviceWorker.register('./sw.js', { type: 'module', updateViaCache: 'none' });
   registration.catch(error => {
     console.warn('Offline registration failed', error);
@@ -73,27 +160,47 @@ export function setupOffline() {
       pack.button.hidden = true;
       pack.status.textContent = '';
     }
-    packs[0].status.textContent = 'Offline setup is unavailable. You can still translate online.';
+    offlinePack.status.textContent = 'Offline setup is unavailable. You can still translate online.';
   });
+
+  function syncPackUi() {
+    if (downloading) return;
+    // Offline core pack
+    if (offlinePack.getAssets().every(url => cachedUrls.has(url))) {
+      showReady(offlinePack);
+    } else {
+      showAvailable(offlinePack);
+    }
+
+    // Voice persona pack
+    if (selectedVoiceId === 'system') {
+      voicePack.button.hidden = true;
+      voicePack.status.textContent = 'Using device Siri / system voice (0 MB download).';
+    } else if (isVoiceProfileCached(selectedVoiceId)) {
+      showReady(voicePack);
+    } else {
+      showAvailable(voicePack);
+    }
+  }
+
+  refreshUiCallback = syncPackUi;
+  downloadVoicePackCallback = () => download(voicePack);
 
   serviceWorker.addEventListener('controllerchange', refresh);
   window.addEventListener('pageshow', refresh);
   window.addEventListener('online', notifyListeners);
   window.addEventListener('offline', notifyListeners);
   refresh();
-  for (const pack of packs) {
-    pack.button.addEventListener('click', () => download(pack));
-  }
+
+  offlinePack.button.addEventListener('click', () => download(offlinePack));
+  voicePack.button.addEventListener('click', () => download(voicePack));
 
   async function refresh() {
     if (downloading) return;
     try {
       await readCache();
       if (serviceWorker.controller) {
-        for (const pack of packs) {
-          if (pack.assets.every(url => cachedUrls.has(url))) showReady(pack);
-          else if (pack.button.hidden) showAvailable(pack);
-        }
+        syncPackUi();
       }
       notifyListeners();
     } catch (error) {
@@ -102,17 +209,20 @@ export function setupOffline() {
   }
 
   async function download(pack) {
-    if (downloading) return;
+    if (downloading) return false;
+    const assets = pack.getAssets();
+    if (!assets.length) return true;
     downloading = true;
     packs.forEach(item => { item.button.disabled = true; });
     pack.status.textContent = 'Preparing download…';
+    let succeeded = false;
     try {
       navigator.storage?.persist?.().catch(() => {});
       await registration;
       await waitForController(serviceWorker);
       const cache = await readCache();
-      const missing = pack.assets.filter(url => !cachedUrls.has(url));
-      const total = pack.assets.length;
+      const missing = assets.filter(url => !cachedUrls.has(url));
+      const total = assets.length;
       let completed = total - missing.length;
       pack.progress.max = total;
       pack.progress.value = completed;
@@ -132,6 +242,7 @@ export function setupOffline() {
         }
       });
       await Promise.all(workers);
+      succeeded = true;
       showReady(pack);
       notifyListeners();
     } catch (error) {
@@ -145,17 +256,19 @@ export function setupOffline() {
       packs.forEach(item => { item.button.disabled = false; });
       refresh();
     }
+    return succeeded;
   }
 }
 
 function showAvailable(pack) {
+  pack.button.textContent = pack.getButtonLabel();
   pack.button.hidden = false;
-  pack.status.textContent = pack.size;
+  pack.status.textContent = pack.getSizeLabel();
 }
 
 function showReady(pack) {
   pack.button.hidden = true;
-  pack.status.textContent = pack.ready;
+  pack.status.textContent = pack.getReadyLabel();
 }
 
 async function readCache() {

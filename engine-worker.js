@@ -18,7 +18,7 @@ self.addEventListener('message', ({ data }) => {
           await warmRecognition();
           break;
         case 'warmVoice':
-          await warmPhonemizer(data.language);
+          await warmPhonemizer(data.language, data.voiceId);
           break;
         case 'preview':
           if (id === newestCaption) {
@@ -49,7 +49,7 @@ self.addEventListener('message', ({ data }) => {
           result = await translate(data.text, data.source, data.target);
           break;
         case 'naturalVoice':
-          result = await naturalVoice(data.text, data.language);
+          result = await naturalVoice(data.text, data.language, data.voiceId);
           break;
         case 'voice':
           result = await offlineVoice(data.text, data.language);

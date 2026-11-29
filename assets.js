@@ -61,10 +61,72 @@ export const offlineAssets = [
 export const dataCacheName = 'easy-translater-models-v1';
 
 const voiceRoot = 'https://huggingface.co/rhasspy/piper-voices/resolve/7d1912925c997866f80a3948d2122926c87a6058/';
-export const voiceModels = {
+
+export const voiceProfiles = {
+  maya: {
+    id: 'maya',
+    label: 'Maya',
+    subtitle: 'Warm · Female',
+    size: 'Optional · about 121 MB (22 kHz HD)',
+    en: { url: voiceRoot + 'en/en_US/kristin/medium/en_US-kristin-medium.onnx', speakerId: 0 },
+    es: { url: voiceRoot + 'es/es_MX/claude/high/es_MX-claude-high.onnx', speakerId: 0 },
+  },
+  mateo: {
+    id: 'mateo',
+    label: 'Mateo',
+    subtitle: 'Clear · Male',
+    size: 'Optional · about 121 MB (22 kHz HD)',
+    en: { url: voiceRoot + 'en/en_US/ryan/medium/en_US-ryan-medium.onnx', speakerId: 0 },
+    es: { url: voiceRoot + 'es/es_ES/davefx/medium/es_ES-davefx-medium.onnx', speakerId: 0 },
+  },
+  clara: {
+    id: 'clara',
+    label: 'Clara',
+    subtitle: 'Expressive · Female',
+    size: 'Optional · about 169 MB (22 kHz HD)',
+    en: { url: voiceRoot + 'en/en_US/hfc_female/medium/en_US-hfc_female-medium.onnx', speakerId: 0 },
+    es: { url: voiceRoot + 'es/es_AR/daniela/high/es_AR-daniela-high.onnx', speakerId: 0 },
+  },
+  leo: {
+    id: 'leo',
+    label: 'Leo',
+    subtitle: 'Calm · Male',
+    size: 'Optional · about 134 MB (22 kHz HD)',
+    en: { url: voiceRoot + 'en/en_US/hfc_male/medium/en_US-hfc_male-medium.onnx', speakerId: 0 },
+    es: { url: voiceRoot + 'es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx', speakerId: 0 },
+  },
+};
+
+export const defaultVoiceProfile = 'maya';
+
+export const legacyVoiceModels = {
   en: voiceRoot + 'en/en_US/lessac/low/en_US-lessac-low.onnx',
   es: voiceRoot + 'es/es_MX/ald/medium/es_MX-ald-medium.onnx',
 };
-export const naturalVoiceAssets = [
-  runtime.espeak, runtime.espeakData, ...Object.values(voiceModels).flatMap(url => [url, url + '.json']),
-];
+
+export const voiceModels = {
+  en: voiceProfiles.maya.en.url,
+  es: voiceProfiles.maya.es.url,
+};
+
+export function getVoiceProfileAssets(profileId = defaultVoiceProfile) {
+  const profile = voiceProfiles[profileId] ?? voiceProfiles[defaultVoiceProfile];
+  return [
+    runtime.espeak,
+    runtime.espeakData,
+    profile.en.url,
+    profile.en.url + '.json',
+    profile.es.url,
+    profile.es.url + '.json',
+  ];
+}
+
+// Union of all neural voice URLs so sw.js serves any installed voice persona offline.
+export const naturalVoiceAssets = Array.from(new Set([
+  runtime.espeak,
+  runtime.espeakData,
+  ...Object.values(voiceProfiles).flatMap(p => [
+    p.en.url, p.en.url + '.json', p.es.url, p.es.url + '.json',
+  ]),
+  ...Object.values(legacyVoiceModels).flatMap(url => [url, url + '.json']),
+]));

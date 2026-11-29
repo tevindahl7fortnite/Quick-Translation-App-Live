@@ -886,21 +886,21 @@ function phonemizer() {
   return synthesizer;
 }
 
-export async function warmPhonemizer(language) {
+export async function warmPhonemizer(language, voiceId) {
   const langs = Array.isArray(language) ? language : (language ? [language] : []);
   const [, speech] = await Promise.all([phonemizer(), langs.length ? warmRecognition() : Promise.resolve()]);
   if (speech && langs.length) {
     const Session = speech.model.sessions.model.constructor;
     for (const lang of langs) {
-      await warmNaturalVoiceModel(lang, { Session }).catch(() => {});
+      await warmNaturalVoiceModel(lang, { Session, voiceId }).catch(() => {});
     }
   }
 }
 
-export async function naturalVoice(text, language) {
+export async function naturalVoice(text, language, voiceId) {
   const [{ Tensor }, speech, engine] = await Promise.all([transformers(), warmRecognition(), phonemizer()]);
   return synthesizeNatural(text, language, {
-    Tensor, Session: speech.model.sessions.model.constructor, phonemizer: engine,
+    Tensor, Session: speech.model.sessions.model.constructor, phonemizer: engine, voiceId,
   });
 }
 

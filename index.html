@@ -82,15 +82,49 @@
       </div>
       <ol id="turns"></ol>
     </section>
+    <section class="voice-studio" aria-labelledby="voice-studio-title">
+      <div class="voice-studio-header">
+        <h2 id="voice-studio-title">Natural voice</h2>
+        <button id="voice-sample" type="button" class="replay-btn" aria-label="Play voice sample">
+          <svg class="replay-icon" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M4.2 2.8a1 1 0 0 1 1.52-.85l7.2 4.5a1 1 0 0 1 0 1.7l-7.2 4.5A1 1 0 0 1 4.2 11.8V2.8Z"/>
+          </svg>
+          <span class="mini-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span id="voice-sample-label">Sample</span>
+        </button>
+      </div>
+      <div id="voice-grid" class="voice-grid" role="group" aria-label="Select voice persona">
+        <button type="button" class="voice-chip" data-voice-id="maya" data-cached="false" aria-pressed="true">
+          <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Maya</span>
+          <span class="voice-meta">Warm · HD</span>
+        </button>
+        <button type="button" class="voice-chip" data-voice-id="mateo" data-cached="false" aria-pressed="false">
+          <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Mateo</span>
+          <span class="voice-meta">Male · HD</span>
+        </button>
+        <button type="button" class="voice-chip" data-voice-id="clara" data-cached="false" aria-pressed="false">
+          <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Clara</span>
+          <span class="voice-meta">Bright · HD</span>
+        </button>
+        <button type="button" class="voice-chip" data-voice-id="leo" data-cached="false" aria-pressed="false">
+          <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Leo</span>
+          <span class="voice-meta">Calm · HD</span>
+        </button>
+        <button type="button" class="voice-chip" data-voice-id="system" data-cached="true" aria-pressed="false">
+          <span class="voice-name"><i class="voice-dot" aria-hidden="true"></i>Siri</span>
+          <span class="voice-meta">Device</span>
+        </button>
+      </div>
+      <div class="offline voice-pack-controls">
+        <button id="natural-voice-download" type="button" hidden>Download Maya HD voice</button>
+        <progress id="natural-voice-progress" aria-label="Voice download progress" hidden></progress>
+        <p id="natural-voice-status" role="status"></p>
+      </div>
+    </section>
     <section class="offline" aria-label="Offline setup">
       <button id="offline-download" type="button" hidden>Download for offline use</button>
       <progress id="offline-progress" aria-label="Offline download progress" hidden></progress>
       <p id="offline-status" role="status"></p>
-    </section>
-    <section class="offline" aria-label="Natural voices">
-      <button id="natural-voice-download" type="button" hidden>Download natural voices</button>
-      <progress id="natural-voice-progress" aria-label="Voice download progress" hidden></progress>
-      <p id="natural-voice-status" role="status"></p>
     </section>
     <template id="turn-template">
       <li class="turn">

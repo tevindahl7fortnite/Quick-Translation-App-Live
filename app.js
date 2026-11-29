@@ -1,5 +1,14 @@
 import { runEngine, cancelCaption, resetEngine } from './engine.js';
-import { setupOffline, hasNaturalVoice, isOfflineReady, onOfflineStateChange } from './offline.js';
+import {
+  setupOffline,
+  ensureActiveVoiceDownloaded,
+  getSelectedVoice,
+  hasNaturalVoice,
+  isOfflineReady,
+  isVoiceProfileCached,
+  onOfflineStateChange,
+  setSelectedVoice,
+} from './offline.js';
 import { prepareTranslator, preloadTranslator, splitSentences, translateLive, translateTurn } from './translate-turn.js';
 import { createSpeechDetector, frameSeconds } from './speech-detector.js';
 import { applyFollowUpCorrection, applySelfCorrection } from './self-repair.js';
@@ -13,6 +22,9 @@ const langFlow = document.querySelector('#lang-flow');
 const langSegments = document.querySelector('#lang-segments');
 const languageSelect = document.querySelector('#spoken-language');
 const clearTurnsBtn = document.querySelector('#clear-turns');
+const voiceGrid = document.querySelector('#voice-grid');
+const voiceSampleBtn = document.querySelector('#voice-sample');
+const voiceSampleLabel = document.querySelector('#voice-sample-label');
 const review = document.querySelector('#turn-review');
 const reviewChoices = document.querySelector('#review-choices');
 const retryTurn = document.querySelector('#retry-turn');
@@ -47,13 +59,17 @@ function refreshSystemVoiceCache() {
   bestSystemVoices.clear();
   const list = window.speechSynthesis?.getVoices?.() ?? [];
   if (!list.length) return;
+  const allowCloudAssist = navigator.onLine;
   for (const lang of ['en', 'es']) {
-    const candidates = list.filter(v => v.localService && v.lang.toLowerCase().split(/[-_]/)[0] === lang);
-    const score = v => (/\b(?:enhanced|premium|natural)\b/i.test(v.name) ? 10 : 0)
+    const candidates = list.filter(v =>
+      (allowCloudAssist || v.localService) && v.lang.toLowerCase().split(/[-_]/)[0] === lang,
+    );
+    const score = v => (/\b(?:siri|natural|premium|enhanced)\b/i.test(v.name) ? 14 : 0)
       + (PREFERRED_VOICE.test(v.name) ? 6 : 0)
       + (v.lang === locales[lang] ? 4 : 0)
+      + (v.localService ? 2 : 0)
       + Number(Boolean(v.default))
-      - (NOVELTY_VOICE.test(v.name) ? 25 : 0);
+      - (NOVELTY_VOICE.test(v.name) ? 30 : 0);
     candidates.sort((a, b) => score(b) - score(a));
     if (candidates[0] && score(candidates[0]) > -10) {
       bestSystemVoices.set(lang, candidates[0]);
@@ -77,9 +93,11 @@ function ensureWarmSpeech() {
 }
 
 function warmInstalledVoices() {
-  const warmLangs = ['es', 'en'].filter(hasNaturalVoice);
+  const voiceId = getSelectedVoice();
+  if (voiceId === 'system') return;
+  const warmLangs = ['es', 'en'].filter(lang => hasNaturalVoice(lang, voiceId));
   if (warmLangs.length) {
-    runEngine('warmVoice', { language: warmLangs }).catch(() => {});
+    runEngine('warmVoice', { language: warmLangs, voiceId }).catch(() => {});
   }
 }
 
@@ -582,11 +600,12 @@ function updateTranscriptTurn(item, text, language, translated, target) {
   resetLiveCard();
 }
 
-function speakWithSystemVoice(owner, text, voice) {
+function speakWithSystemVoice(owner, text, voice, fallbackLocale) {
+  if (!window.speechSynthesis) return Promise.resolve(false);
   return new Promise(resolve => {
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = voice.lang;
-    utterance.voice = voice;
+    utterance.lang = voice?.lang ?? fallbackLocale;
+    if (voice) utterance.voice = voice;
     utterance.rate = 0.98;
     let watchdog;
     function finish(played) {
@@ -612,18 +631,18 @@ function speakWithSystemVoice(owner, text, voice) {
   });
 }
 
-async function speakNaturalPipelined(owner, isAlive, text, language) {
+async function speakNaturalPipelined(owner, isAlive, text, language, voiceId) {
   const clauses = text.length > 52 ? splitSentences(text, language) : [text];
   if (clauses.length <= 1) {
-    const natural = await runEngine('naturalVoice', { text, language });
+    const natural = await runEngine('naturalVoice', { text, language, voiceId });
     return Boolean(natural && isAlive() && await playSamples(owner, natural.samples, natural.sampleRate));
   }
-  let nextPromise = runEngine('naturalVoice', { text: clauses[0], language });
+  let nextPromise = runEngine('naturalVoice', { text: clauses[0], language, voiceId });
   for (let i = 0; i < clauses.length; i++) {
     const chunk = await nextPromise;
     if (!isAlive() || !chunk?.samples?.length) return false;
     nextPromise = i + 1 < clauses.length
-      ? runEngine('naturalVoice', { text: clauses[i + 1], language })
+      ? runEngine('naturalVoice', { text: clauses[i + 1], language, voiceId })
       : null;
     nextPromise?.catch(() => {});
     const ok = await playSamples(owner, chunk.samples, chunk.sampleRate);
@@ -633,18 +652,22 @@ async function speakNaturalPipelined(owner, isAlive, text, language) {
 }
 
 async function speak(owner, text, language, isAlive = () => current === owner) {
-  if (!bestSystemVoices.size) refreshSystemVoiceCache();
-  const systemVoice = bestSystemVoices.get(language);
-
-  if (hasNaturalVoice(language)) {
+  const voiceId = getSelectedVoice();
+  if (voiceId !== 'system' && hasNaturalVoice(language, voiceId)) {
     try {
-      if (await speakNaturalPipelined(owner, isAlive, text, language)) return true;
+      if (await speakNaturalPipelined(owner, isAlive, text, language, voiceId)) return true;
     } catch (error) {
       console.warn('Natural voice playback failed', error);
     }
   }
   if (!isAlive()) return false;
-  if (systemVoice && await speakWithSystemVoice(owner, text, systemVoice)) return true;
+
+  if (!bestSystemVoices.size) refreshSystemVoiceCache();
+  const systemVoice = bestSystemVoices.get(language);
+  // Always try iOS/browser native voice (even with default locale if getVoices() is still warming) before eSpeak fallback.
+  if (window.speechSynthesis && await speakWithSystemVoice(owner, text, systemVoice, locales[language])) {
+    return true;
+  }
   if (!isAlive()) return false;
 
   try {
@@ -969,7 +992,19 @@ setupOffline();
 refreshSystemVoiceCache();
 window.speechSynthesis?.addEventListener?.('voiceschanged', refreshSystemVoiceCache);
 
-onOfflineStateChange(({ offlineReady, online }) => {
+function syncVoiceStudioUi(selectedVoice, cachedVoices = []) {
+  if (!voiceGrid) return;
+  const cachedSet = new Set(cachedVoices);
+  for (const chip of voiceGrid.querySelectorAll('.voice-chip')) {
+    const id = chip.dataset.voiceId;
+    chip.setAttribute('aria-pressed', String(id === selectedVoice));
+    chip.dataset.cached = String(id === 'system' || cachedSet.has(id));
+  }
+}
+
+onOfflineStateChange(({ offlineReady, online, selectedVoice, cachedVoices }) => {
+  refreshSystemVoiceCache();
+  syncVoiceStudioUi(selectedVoice, cachedVoices);
   if (modePill) {
     modePill.dataset.ready = String(offlineReady);
     if (offlineReady && !online) {
@@ -983,6 +1018,43 @@ onOfflineStateChange(({ offlineReady, online }) => {
     }
   }
   if (offlineReady) warmModelsWhenCached();
+});
+
+voiceGrid?.addEventListener('click', event => {
+  const chip = event.target.closest('.voice-chip');
+  const id = chip?.dataset.voiceId;
+  if (!id) return;
+  stopActiveReplay();
+  setSelectedVoice(id);
+  warmInstalledVoices();
+});
+
+voiceSampleBtn?.addEventListener('click', async () => {
+  if (activeReplay?.btn === voiceSampleBtn) {
+    stopActiveReplay();
+    return;
+  }
+  stopActiveReplay();
+  if (current && (current.processing || current.frameCount > 0)) return;
+
+  const voiceId = getSelectedVoice();
+  if (voiceId !== 'system' && !isVoiceProfileCached(voiceId)) {
+    if (!navigator.onLine) return;
+    if (voiceSampleLabel) voiceSampleLabel.textContent = 'Loading…';
+    voiceSampleBtn.disabled = true;
+    const downloaded = await ensureActiveVoiceDownloaded();
+    voiceSampleBtn.disabled = false;
+    if (voiceSampleLabel) voiceSampleLabel.textContent = 'Sample';
+    if (!downloaded) return;
+  }
+
+  // Audition a natural bilingual greeting (Spanish then English) in the selected persona
+  const sampleLang = languageSelect.value === 'es' ? 'en' : 'es';
+  const sampleText = sampleLang === 'es'
+    ? '¡Hola! ¿En qué te puedo ayudar hoy?'
+    : 'Hi there, how can I help you today?';
+  await replayTurnAudio(voiceSampleBtn, voiceSampleLabel, sampleText, sampleLang);
+  if (voiceSampleLabel) voiceSampleLabel.textContent = 'Sample';
 });
 
 const SEG_ORDER = ['auto', 'es', 'en'];
