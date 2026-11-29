@@ -10,8 +10,9 @@ const WORD_NUMBERS_EN = new Set([
 const WORD_NUMBERS_ES = new Set([
   'cero', 'un', 'uno', 'una', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez',
   'once', 'doce', 'trece', 'catorce', 'quince', 'dieciseis', 'diecisiete', 'dieciocho', 'diecinueve',
-  'veinte', 'veintiuno', 'veintidos', 'veintitres', 'veinticuatro', 'veinticinco', 'treinta', 'cuarenta',
-  'cincuenta', 'sesenta', 'setenta', 'ochenta', 'noventa', 'cien', 'ciento', 'doscientos', 'mil',
+  'veinte', 'veintiuno', 'veintidos', 'veintitres', 'veinticuatro', 'veinticinco', 'veintiseis', 'veintisiete', 'veintiocho', 'veintinueve',
+  'treinta', 'cuarenta', 'cincuenta', 'sesenta', 'setenta', 'ochenta', 'noventa',
+  'cien', 'ciento', 'doscientos', 'trescientos', 'cuatrocientos', 'quinientos', 'seiscientos', 'setecientos', 'ochocientos', 'novecientos', 'mil',
 ]);
 const SIZES_EN = new Set(['xs', 'small', 'medium', 'large', 'xl', 'xxl', 'smaller', 'larger', 'bigger']);
 const SIZES_ES = new Set(['chica', 'chico', 'pequena', 'pequeno', 'mediana', 'mediano', 'grande', 'extra']);
@@ -47,6 +48,8 @@ const REPAIR_EN = new RegExp(
   'giu',
 );
 
+const ES_NUMBER_LOOKAHEAD = 'uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|diecis[eé]is|diecisiete|dieciocho|diecinueve|veinte|veinti(?:uno|d[oó]s|tr[eé]s|cuatro|cinco|s[eé]is|siete|ocho|nueve)|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien(?:to)?|(?:dos|tres|cuatro|quin|seis|sete|ocho|nove)cientos|mil';
+
 const REPAIR_ES = new RegExp(
   '(?:(?:[\\s,;.—–-]+)(?:'
   + '(?:(?:espera|no)[,\\s]+)?(?:perd[oó]n[,\\s]+)?(?:no[,\\s]+)?(?:quise\\s+decir|quiero\\s+decir)'
@@ -61,7 +64,8 @@ const REPAIR_ES = new RegExp(
   + '|o\\s+sea\\b'
   + ')'
   + '|,\\s+digo\\b'
-  + '|,\\s+perd[oó]n\\s*,(?=\\s*(?:un|una|el|la|los|las|mi|tu|su|\\d|\\$|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|quince|veinte|veinticinco|treinta|cuarenta|cincuenta|cien|chica|chico|pequeñ[oa]|mediana|mediano|grande|cambiar|devolver|probador|recibo|efectivo|tarjeta|azul|rojo|roja|negro|negra|blanco|blanca|verde)\\b)'
+  + '|\\s+digo(?=\\s+(?:un|una|el|la|los|las|\\d|\\$|' + ES_NUMBER_LOOKAHEAD + '|chica|chico|pequeñ[oa]|mediana|mediano|grande)\\b)'
+  + '|,\\s+perd[oó]n\\s*,(?=\\s*(?:un|una|el|la|los|las|mi|tu|su|\\d|\\$|' + ES_NUMBER_LOOKAHEAD + '|chica|chico|pequeñ[oa]|mediana|mediano|grande|cambiar|devolver|probador|recibo|efectivo|tarjeta|azul|rojo|roja|negro|negra|blanco|blanca|verde)\\b)'
   + ')(?:[\\s,;.:—–-]+|$)',
   'giu',
 );
@@ -222,13 +226,25 @@ export function applySelfCorrection(text, language = 'en') {
   const repairRe = language === 'es' ? REPAIR_ES : REPAIR_EN;
   for (let pass = 0; pass < 3; pass++) {
     repairRe.lastIndex = 0;
-    const hit = repairRe.exec(current);
-    if (!hit) break;
-    const left = current.slice(0, hit.index);
-    const right = current.slice(hit.index + hit[0].length).trim();
-    if (!left.trim() || !right) break;
-    current = spliceRepair(left, right, language);
-    corrected = true;
+    let applied = false;
+    let hit;
+    while ((hit = repairRe.exec(current)) !== null) {
+      const left = current.slice(0, hit.index);
+      const right = current.slice(hit.index + hit[0].length).trim();
+      if (!left.trim() || !right) continue;
+      if (
+        language === 'es'
+        && /^\s+digo\b/iu.test(hit[0])
+        && /\b(?:yo|te|le|les|me|nos|como|que|si|cuando|siempre)$/iu.test(left.trim())
+      ) {
+        continue;
+      }
+      current = spliceRepair(left, right, language);
+      corrected = true;
+      applied = true;
+      break;
+    }
+    if (!applied) break;
   }
 
   return { text: current, corrected, raw };

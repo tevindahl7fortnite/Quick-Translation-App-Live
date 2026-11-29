@@ -1,4 +1,5 @@
 import { dataCacheName, modelRevisions, runtime } from './assets.js';
+import { createIncrementalMelExtractor } from './mel-extractor.js';
 import { synthesizeNatural, warmNaturalVoiceModel } from './natural-voice.js';
 import { shortenEncoder } from './whisper-encoder.js';
 
@@ -156,6 +157,7 @@ export function warmRecognition() {
         speech.model.forward_params.push('encoder_outputs');
       }
       speech._fast = buildDecoderRuntime(speech, Tensor);
+      speech._mel = createIncrementalMelExtractor(speech.processor?.feature_extractor?.config?.mel_filters);
       return speech;
     })
     .catch(error => {
@@ -329,9 +331,20 @@ function hasRepeatedPhrase(text, shortClip) {
   return words.slice(0, half).join(' ') === words.slice(half).join(' ');
 }
 
+const spanishDiacritics = /[¿¡ñáéíóúü]/gu;
+const spanishMarkersGlobal = new RegExp(spanishMarkers.source, 'giu');
+const englishMarkersGlobal = new RegExp(englishMarkers.source, 'giu');
+
 function languageEvidence(text, language) {
-  if (language === 'es') return spanishMarkers.test(text) ? .26 : 0;
-  return englishMarkers.test(text) ? .26 : 0;
+  if (language === 'es') {
+    const hits = (text.match(spanishMarkersGlobal)?.length ?? 0)
+      + (text.match(spanishDiacritics)?.length ? 1 : 0);
+    if (!hits) return 0;
+    return hits >= 3 ? .42 : hits === 2 ? .34 : .24;
+  }
+  const hits = text.match(englishMarkersGlobal)?.length ?? 0;
+  if (!hits) return 0;
+  return hits >= 3 ? .42 : hits === 2 ? .34 : .24;
 }
 
 export async function recognize(
@@ -367,19 +380,21 @@ async function recognizeAudio(
   const maxLength = shortEncoder
     ? Math.min(480000, Math.ceil((samples.length + padding) / 320) * 320)
     : 480000;
-  const { input_features } = await speech.processor.feature_extractor(samples, { max_length: maxLength });
+  const inputTensor = speech._mel
+    ? speech._mel(samples, maxLength, Tensor).ort_tensor
+    : (await speech.processor.feature_extractor(samples, { max_length: maxLength })).input_features.ort_tensor;
   if (isStale?.()) {
-    input_features.ort_tensor?.dispose?.();
+    inputTensor?.dispose?.();
     return;
   }
 
   let encoded;
   try {
     encoded = await rt.encSession.run(
-      { input_features: input_features.ort_tensor }, ['last_hidden_state'],
+      { input_features: inputTensor }, ['last_hidden_state'],
     );
   } finally {
-    input_features.ort_tensor?.dispose?.();
+    inputTensor?.dispose?.();
   }
   const encHidden = encoded.last_hidden_state;
   let prefillOut;
@@ -797,16 +812,34 @@ async function recognizeAudio(
       }
     }
 
+    // Trim phantom low-confidence noise tail (1-3 tokens with <6% confidence after sentence punctuation).
+    if (!loopSpan && generated.length >= 4) {
+      for (let tail = 3; tail >= 1; tail--) {
+        if (generated.length <= tail + 1) continue;
+        let tailSum = 0;
+        for (let i = generated.length - tail; i < generated.length; i++) tailSum += tokenLogProbs[i];
+        if (tailSum / tail < -2.75) {
+          const prior = speech.tokenizer.decode(generated.slice(0, -tail), { skip_special_tokens: true }).trim();
+          if (/[.!?]$/u.test(prior)) {
+            generated.length -= tail;
+            tokenLogProbs.length -= tail;
+            break;
+          }
+        }
+      }
+    }
+
     let logConfidence = 0;
     for (let i = 0; i < tokenLogProbs.length; i++) logConfidence += tokenLogProbs[i];
     const decoded = speech.tokenizer.decode(generated, { skip_special_tokens: true });
     const text = cleanTranscript(decoded);
+    const finalText = language === 'es' && text ? correctSpanish(text) : text;
     return {
-      text,
+      text: finalText,
       language,
       confidence: generated.length ? Math.exp(logConfidence / generated.length) : 0,
       tokens: generated,
-      repeated: Boolean(loopSpan) || hasRepeatedPhrase(text, shortReply) || generated.length >= maxTokens,
+      repeated: Boolean(loopSpan) || hasRepeatedPhrase(finalText, shortReply) || generated.length >= maxTokens,
     };
   }
 }

@@ -21,6 +21,10 @@ export async function createSpeechDetector(sourceRate) {
   }
 
   let floor = 0.003;
+  // 70 Hz 1-pole high-pass filter rejects sub-bass breath pops, wind, and AC rumble before VAD + RMS
+  const hpAlpha = 0.973;
+  let hpPrevX = 0;
+  let hpY = 0;
   const ratio = sourceRate / vadRate;
   const pcmOffset = buffer >> 1;
   return {
@@ -30,33 +34,41 @@ export async function createSpeechDetector(sourceRate) {
       if (ratio === 1 && frame.length === vadSamples) {
         for (let i = 0; i < vadSamples; i++) {
           const sample = frame[i];
-          energy += sample * sample;
-          const scaled = sample * 32768;
+          hpY = hpAlpha * (hpY + sample - hpPrevX);
+          hpPrevX = sample;
+          energy += hpY * hpY;
+          const scaled = hpY * 32768;
           pcm[pcmOffset + i] = scaled > 32767 ? 32767 : scaled < -32768 ? -32768 : scaled;
         }
       } else {
-        // Use the original samples for loudness and average into 20 ms of 16 kHz PCM for WebRTC.
-        for (let i = 0; i < frame.length; i++) energy += frame[i] * frame[i];
+        // Filter into 20 ms of 16 kHz PCM for WebRTC and loudness measurement.
         for (let i = 0; i < vadSamples; i++) {
           const from = Math.floor(i * ratio);
           const to = Math.min(frame.length, Math.max(from + 1, Math.floor((i + 1) * ratio)));
           let sum = 0;
           for (let j = from; j < to; j++) sum += frame[j];
           const average = to > from ? sum / (to - from) : 0;
-          const scaled = average * 32768;
+          hpY = hpAlpha * (hpY + average - hpPrevX);
+          hpPrevX = average;
+          energy += hpY * hpY;
+          const scaled = hpY * 32768;
           pcm[pcmOffset + i] = scaled > 32767 ? 32767 : scaled < -32768 ? -32768 : scaled;
         }
       }
-      const rms = Math.sqrt(energy / frame.length);
+      const rms = Math.sqrt(energy / vadSamples);
       const looksLikeSpeech = module._fvad_process(detector, buffer, vadSamples) === 1;
-      const nearby = rms >= Math.max(0.006, floor * 2.2);
+      const threshold = Math.min(0.042, Math.max(0.0055, floor * 2.15));
+      const nearby = rms >= threshold;
       if (!looksLikeSpeech || !nearby) {
-        floor = floor * 0.96 + Math.min(rms, Math.max(0.01, floor * 2)) * 0.04;
+        floor = Math.min(0.028, floor * 0.96 + Math.min(rms, Math.max(0.01, floor * 2)) * 0.04);
       }
-      return { voiced: nearby && looksLikeSpeech, rms };
+      const level = Math.min(1, Math.max(0, (rms - floor * 1.1) / 0.075));
+      return { voiced: nearby && looksLikeSpeech, rms, level };
     },
     reset() {
       // libfvad reset restores its default rate and mode.
+      hpPrevX = 0;
+      hpY = 0;
       module._fvad_reset(detector);
       module._fvad_set_sample_rate(detector, vadRate);
       module._fvad_set_mode(detector, 2);

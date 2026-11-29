@@ -192,6 +192,28 @@ function isBenignCancel(error) {
     || error?.name === 'AbortError';
 }
 
+const inFlightTranslations = new Map();
+const sentenceSegmenters = new Map();
+
+export function splitSentences(text, language) {
+  const trimmed = text?.trim() ?? '';
+  if (!trimmed) return [];
+  if (typeof Intl.Segmenter === 'function') {
+    let seg = sentenceSegmenters.get(language);
+    if (!seg) {
+      seg = new Intl.Segmenter(language, { granularity: 'sentence' });
+      sentenceSegmenters.set(language, seg);
+    }
+    const parts = [];
+    for (const item of seg.segment(trimmed)) {
+      const s = item.segment.trim();
+      if (s) parts.push(s);
+    }
+    if (parts.length) return parts;
+  }
+  return [trimmed];
+}
+
 async function runBergamot(getEngine, clearEngine, text, source, target, signal) {
   let engine;
   const controller = new AbortController();
@@ -215,9 +237,9 @@ async function runBergamot(getEngine, clearEngine, text, source, target, signal)
   }
 }
 
-export async function translateLive(text, source, target, signal) {
-  const prepared = normalizeSourceText(text, source);
-  if (!prepared) return undefined;
+async function translateSegmentLive(segment, source, target, signal) {
+  const prepared = normalizeSourceText(segment, source);
+  if (!prepared) return '';
   const override = retailOverride(prepared, source, target);
   if (override) return override;
 
@@ -229,16 +251,57 @@ export async function translateLive(text, source, target, signal) {
     return undefined;
   }
 
-  try {
-    const useLegacy = !navigator.onLine && !hasQuickTranslation(source, target) && hasLegacyQuickTranslation(source, target);
-    const raw = await runBergamot(
-      useLegacy ? getLegacyTranslator : getTranslator,
-      useLegacy ? () => { legacyTranslator = undefined; } : () => { translator = undefined; },
-      prepared, source, target, signal,
-    );
+  const existing = inFlightTranslations.get(cacheKey);
+  if (existing) {
+    const reused = await existing.catch(() => undefined);
+    if (reused) return reused;
+  }
+
+  const useLegacy = !navigator.onLine && !hasQuickTranslation(source, target) && hasLegacyQuickTranslation(source, target);
+  const promise = runBergamot(
+    useLegacy ? getLegacyTranslator : getTranslator,
+    useLegacy ? () => { legacyTranslator = undefined; } : () => { translator = undefined; },
+    prepared, source, target, signal,
+  ).then(raw => {
     const cleaned = cleanTranslation(raw, prepared, source, target);
     cacheSet(cacheKey, cleaned);
     return cleaned;
+  }).finally(() => {
+    if (inFlightTranslations.get(cacheKey) === promise) {
+      inFlightTranslations.delete(cacheKey);
+    }
+  });
+
+  inFlightTranslations.set(cacheKey, promise);
+  return promise;
+}
+
+export async function translateLive(text, source, target, signal) {
+  const prepared = normalizeSourceText(text, source);
+  if (!prepared) return undefined;
+  const override = retailOverride(prepared, source, target);
+  if (override) return override;
+
+  const fullKey = `${source}:${target}:${prepared}`;
+  const fullCached = cacheGet(fullKey);
+  if (fullCached) return fullCached;
+
+  try {
+    const clauses = splitSentences(prepared, source);
+    if (clauses.length <= 1) {
+      return await translateSegmentLive(prepared, source, target, signal);
+    }
+    // Translate completed earlier sentences from cache (~0 ms) and only run WASM on uncached tail sentences.
+    const outputs = [];
+    for (const clause of clauses) {
+      if (signal.aborted) return undefined;
+      const out = await translateSegmentLive(clause, source, target, signal);
+      if (!out) return undefined;
+      outputs.push(out);
+    }
+    const combined = outputs.join(' ').trim();
+    cacheSet(fullKey, combined);
+    return combined;
   } catch (error) {
     if (signal.aborted || isBenignCancel(error)) return undefined;
     console.debug('Live translation skipped', error);
@@ -246,15 +309,20 @@ export async function translateLive(text, source, target, signal) {
   }
 }
 
-export async function translateTurn(text, source, target, signal) {
-  const prepared = normalizeSourceText(text, source);
-  if (!prepared) return '';
+async function translateSingleTurn(prepared, source, target, signal) {
   const override = retailOverride(prepared, source, target);
   if (override) return override;
 
   const cacheKey = `${source}:${target}:${prepared}`;
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
+
+  // Reuse an identical in-flight live translation if it is already finishing in the Bergamot worker.
+  const inFlight = inFlightTranslations.get(cacheKey);
+  if (inFlight) {
+    const shared = await inFlight.catch(() => undefined);
+    if (shared) return shared;
+  }
 
   const legacyOpus = () => runEngine('translate', { text: prepared, source, target });
   const tryLegacyBergamot = () => runBergamot(
@@ -294,4 +362,31 @@ export async function translateTurn(text, source, target, signal) {
   const cleaned = cleanTranslation(raw, prepared, source, target);
   cacheSet(cacheKey, cleaned);
   return cleaned;
+}
+
+export async function translateTurn(text, source, target, signal) {
+  const prepared = normalizeSourceText(text, source);
+  if (!prepared) return '';
+  const override = retailOverride(prepared, source, target);
+  if (override) return override;
+
+  const fullKey = `${source}:${target}:${prepared}`;
+  const fullCached = cacheGet(fullKey);
+  if (fullCached) return fullCached;
+
+  const clauses = splitSentences(prepared, source);
+  if (clauses.length <= 1) {
+    return translateSingleTurn(prepared, source, target, signal);
+  }
+
+  const outputs = [];
+  for (const clause of clauses) {
+    if (signal.aborted) throw new Error('Translation stopped');
+    const cPrep = normalizeSourceText(clause, source);
+    if (!cPrep) continue;
+    outputs.push(await translateSingleTurn(cPrep, source, target, signal));
+  }
+  const combined = outputs.filter(Boolean).join(' ').trim();
+  cacheSet(fullKey, combined);
+  return combined;
 }

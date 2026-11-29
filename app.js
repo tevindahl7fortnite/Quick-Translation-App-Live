@@ -1,6 +1,6 @@
 import { runEngine, cancelCaption, resetEngine } from './engine.js';
 import { setupOffline, hasNaturalVoice, isOfflineReady, onOfflineStateChange } from './offline.js';
-import { prepareTranslator, preloadTranslator, translateLive, translateTurn } from './translate-turn.js';
+import { prepareTranslator, preloadTranslator, splitSentences, translateLive, translateTurn } from './translate-turn.js';
 import { createSpeechDetector, frameSeconds } from './speech-detector.js';
 import { applyFollowUpCorrection, applySelfCorrection } from './self-repair.js';
 
@@ -9,6 +9,7 @@ const mic = document.querySelector('#mic');
 const status = document.querySelector('#status');
 const instruction = document.querySelector('#instruction');
 const modePill = document.querySelector('#mode-pill');
+const langFlow = document.querySelector('#lang-flow');
 const languageSelect = document.querySelector('#spoken-language');
 const review = document.querySelector('#turn-review');
 const reviewChoices = document.querySelector('#review-choices');
@@ -58,8 +59,48 @@ function warmModelsWhenCached() {
   }, 160);
 }
 
+function setDirection(sourceLanguage) {
+  if (!langFlow) return;
+  const dir = sourceLanguage === 'en' ? 'en-es' : (sourceLanguage === 'es' ? 'es-en' : 'bi');
+  if (langFlow.dataset.direction !== dir) langFlow.dataset.direction = dir;
+}
+
+function resetAudioVisual() {
+  mic.style.setProperty('--voice-level', '0');
+  mic.style.setProperty('--b0', '0.26');
+  mic.style.setProperty('--b1', '0.34');
+  mic.style.setProperty('--b2', '0.42');
+  mic.style.setProperty('--b3', '0.34');
+  mic.style.setProperty('--b4', '0.26');
+}
+
+function pushAudioLevel(session, rawLevel = 0) {
+  const prev = session.smoothLevel ?? 0;
+  const smooth = rawLevel > prev
+    ? prev * 0.45 + rawLevel * 0.55
+    : prev * 0.80 + rawLevel * 0.20;
+  session.smoothLevel = smooth < 0.004 ? 0 : smooth;
+  const ring = session.barHistory ?? (session.barHistory = [0, 0, 0, 0, 0]);
+  ring.shift();
+  ring.push(session.smoothLevel);
+  if (session.rafId) return;
+  session.rafId = requestAnimationFrame(() => {
+    session.rafId = 0;
+    if (current !== session) return;
+    const lv = session.smoothLevel ?? 0;
+    mic.style.setProperty('--voice-level', lv.toFixed(3));
+    const h = session.barHistory;
+    mic.style.setProperty('--b0', (0.22 + h[0] * 0.58).toFixed(3));
+    mic.style.setProperty('--b1', (0.26 + h[2] * 0.72).toFixed(3));
+    mic.style.setProperty('--b2', (0.30 + h[4] * 0.78).toFixed(3));
+    mic.style.setProperty('--b3', (0.26 + h[3] * 0.70).toFixed(3));
+    mic.style.setProperty('--b4', (0.22 + h[1] * 0.56).toFixed(3));
+  });
+}
+
 function display(phase, title, help) {
   mic.dataset.phase = phase;
+  if (phase !== 'recording' && phase !== 'listening') resetAudioVisual();
   if (status.textContent !== title) status.textContent = title;
   if (instruction.textContent !== help) instruction.textContent = help;
 }
@@ -121,6 +162,7 @@ function close(session, title = 'Ready to listen', help = 'Tap Start listening. 
   if (current !== session) return;
   current = undefined;
   clearTimeout(session.timer);
+  if (session.rafId) cancelAnimationFrame(session.rafId);
   session.queuedLiveTranslate = undefined;
   session.abort.abort();
   session.finishReview?.();
@@ -136,6 +178,7 @@ function close(session, title = 'Ready to listen', help = 'Tap Start listening. 
   window.speechSynthesis?.cancel();
   toggle.dataset.active = 'false';
   toggle.textContent = 'Start listening';
+  setDirection(languageSelect.value === 'auto' ? undefined : languageSelect.value);
   resetLiveCard();
   display('idle', title, help);
 }
@@ -154,6 +197,7 @@ function listen(session) {
   session.lastLiveLang = undefined;
   session.stableLiveSource = '';
   session.lastLiveTranslation = '';
+  session.smoothLevel = 0;
   session.liveTranslateSeq = (session.liveTranslateSeq ?? 0) + 1;
   session.liveTranslating = false;
   session.detector.reset();
@@ -161,6 +205,8 @@ function listen(session) {
   session.voiceTime = 0;
   session.stream.getAudioTracks().forEach(track => { track.enabled = true; });
   session.listening = true;
+  const fixedLang = languageSelect.value === 'auto' ? undefined : languageSelect.value;
+  setDirection(fixedLang);
   const language = names[languageSelect.value];
   display('listening', language ? 'Listening for ' + language + '…' : 'Listening…',
     'Speak close to the phone. Live translation streams as you speak.');
@@ -168,7 +214,8 @@ function listen(session) {
 
 function captureFrame(session, frame) {
   if (current !== session || !session.listening) return;
-  const { voiced, rms } = session.detector.inspect(frame);
+  const { voiced, rms, level = 0 } = session.detector.inspect(frame);
+  pushAudioLevel(session, voiced ? Math.max(0.18, level) : level * 0.45);
   if (!session.frames.length) {
     session.lead.push({ frame, voiced, rms });
     if (session.lead.length > 22) session.lead.shift();
@@ -339,6 +386,7 @@ function showCaption(session, rawText, language, { isPartial = false } = {}) {
   captionText.lang = language;
   renderCaptionWords(captionText, text, session.stableLiveSource);
   caption.hidden = false;
+  setDirection(language);
   if (corrected || revisedEarlier) pulseRevised(captionText);
   scheduleLiveTranslation(session, text, language, { isPartial });
 }
@@ -487,6 +535,27 @@ function speakWithSystemVoice(session, text, voice) {
   });
 }
 
+async function speakNaturalPipelined(session, text, language) {
+  const clauses = text.length > 52 ? splitSentences(text, language) : [text];
+  if (clauses.length <= 1) {
+    const natural = await runEngine('naturalVoice', { text, language });
+    return Boolean(natural && current === session && await playSamples(session, natural.samples, natural.sampleRate));
+  }
+  let nextPromise = runEngine('naturalVoice', { text: clauses[0], language });
+  for (let i = 0; i < clauses.length; i++) {
+    const chunk = await nextPromise;
+    if (current !== session || !chunk?.samples?.length) return false;
+    // Synthesize sentence i+1 in the background worker while sentence i plays through the speaker.
+    nextPromise = i + 1 < clauses.length
+      ? runEngine('naturalVoice', { text: clauses[i + 1], language })
+      : null;
+    nextPromise?.catch(() => {});
+    const ok = await playSamples(session, chunk.samples, chunk.sampleRate);
+    if (!ok || current !== session) return false;
+  }
+  return true;
+}
+
 async function speak(session, text, language) {
   const nativeVoices = (window.speechSynthesis?.getVoices() ?? [])
     .filter(voice => voice.localService && voice.lang.toLowerCase().split(/[-_]/)[0] === language);
@@ -496,10 +565,7 @@ async function speak(session, text, language) {
 
   if (hasNaturalVoice(language)) {
     try {
-      const natural = await runEngine('naturalVoice', { text, language });
-      if (natural && current === session && await playSamples(session, natural.samples, natural.sampleRate)) {
-        return true;
-      }
+      if (await speakNaturalPipelined(session, text, language)) return true;
     } catch (error) {
       console.warn('Natural voice playback failed', error);
     }
@@ -644,6 +710,7 @@ async function processTurn(session, frames, { cachedPreview, lastVoicedFrame, ac
     }
     session.liveTranslateSeq++;
     session.queuedLiveTranslate = undefined;
+    setDirection(language);
     captionSourceLabel.textContent = names[language] + ' · Spoken';
     captionBadge.hidden = !corrected;
     captionText.lang = language;
@@ -787,6 +854,7 @@ onOfflineStateChange(({ offlineReady, online }) => {
 });
 
 languageSelect.addEventListener('change', () => {
+  setDirection(languageSelect.value === 'auto' ? undefined : languageSelect.value);
   if (current?.listening && !current.frames.length) listen(current);
 });
 
