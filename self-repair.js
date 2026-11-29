@@ -24,17 +24,23 @@ const ACTIONS_EN = new Set(['return', 'exchange', 'refund', 'buy', 'keep', 'try'
 const ACTIONS_ES = new Set(['devolver', 'cambiar', 'cambiarlo', 'cambiarla', 'devolverlo', 'devolverla', 'comprar', 'llevar', 'probar', 'pagar', 'cancelar']);
 const PAYMENT_EN = new Set(['cash', 'card', 'credit', 'debit']);
 const PAYMENT_ES = new Set(['efectivo', 'tarjeta', 'credito', 'debito']);
+const DAYS_EN = new Set(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'today', 'tomorrow']);
+const DAYS_ES = new Set(['lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo', 'hoy', 'manana']);
+const MODS_EN = new Set(['hot', 'iced', 'cold', 'warm', 'spicy', 'mild', 'with', 'without']);
+const MODS_ES = new Set(['caliente', 'frio', 'fria', 'helado', 'picante', 'con', 'sin']);
 const UNITS_EN = new Set([
   'dollar', 'dollars', 'peso', 'pesos', 'euro', 'euros', 'cent', 'cents',
   'bag', 'bags', 'size', 'shirt', 'shirts', 'jacket', 'dress', 'shoe', 'shoes',
   'pair', 'pairs', 'item', 'items', 'ticket', 'tickets', 'minute', 'minutes',
   'person', 'people', 'table', 'tables', 'bottle', 'bottles', 'percent',
+  'coffee', 'tea', 'drink', 'drinks', 'water', 'soda', 'order', 'appointment', 'room',
 ]);
 const UNITS_ES = new Set([
   'dolar', 'dolares', 'peso', 'pesos', 'euro', 'euros', 'centavo', 'centavos',
   'bolsa', 'bolsas', 'talla', 'camisa', 'camisas', 'chamarra', 'vestido', 'zapato', 'zapatos',
   'par', 'pares', 'articulo', 'articulos', 'boleto', 'boletos', 'minuto', 'minutos',
   'persona', 'personas', 'mesa', 'mesas', 'botella', 'botellas', 'porciento',
+  'cafe', 'te', 'bebida', 'bebidas', 'agua', 'refresco', 'orden', 'pedido', 'cita', 'habitacion',
 ]);
 
 const BARE_OPENER = /^(?:hola|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|disculp[ae]|perd[oó]n|espera|bueno|oye|oiga|este|pues|hi|hello|hey|sorry|wait|excuse\s+me|pardon|pardon\s+me|well|oh|ah|yes|yeah|no|s[ií]|okay|ok)$/iu;
@@ -57,10 +63,10 @@ const REPAIR_EN = new RegExp(
   + '|or\\s+rather'
   + '|correction\\s*:'
   + ')'
-  + '|,\\s+actually(?:,|\\s+(?=(?:a|an|the|\\d|\\$)\\b))'
-  + '|,\\s+no\\s*,(?=\\s*(?:a|an|the|my|your|\\d|\\$|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|small|medium|large|extra|smaller|larger|bigger|exchange|return|refund|credit|cash|card|blue|red|black|white|green|yellow|pink|gray|grey|brown|i|we|where|can|could|do)\\b)'
+  + '|,\\s+actually(?:,|\\s+(?=(?:a|an|the|to|for|with|without|\\d|\\$)\\b))'
+  + '|,\\s+no\\s*,(?=\\s*(?:a|an|the|my|your|to|for|with|without|\\d|\\$|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|small|medium|large|extra|smaller|larger|bigger|exchange|return|refund|credit|debit|cash|card|hot|iced|cold|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|blue|red|black|white|green|yellow|pink|gray|grey|brown|i|we|where|can|could|do)\\b)'
   + '|,\\s+no(?=\\s+(?:a|an|the|small|medium|large|extra|smaller|larger|bigger|blue|red|black|white|green|yellow|pink|gray|grey|brown)\\b)'
-  + '|,\\s+sorry\\s*,(?=\\s*(?:a|an|the|my|your|\\d|\\$|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|small|medium|large|extra|smaller|larger|bigger|exchange|return|refund|credit|cash|card|blue|red|black|white|green|yellow|pink|gray|grey|brown)\\b)'
+  + '|,\\s+sorry\\s*,(?=\\s*(?:a|an|the|my|your|to|for|with|without|\\d|\\$|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|small|medium|large|extra|smaller|larger|bigger|exchange|return|refund|credit|debit|cash|card|hot|iced|cold|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|blue|red|black|white|green|yellow|pink|gray|grey|brown)\\b)'
   + '|[\\s,]+sorry(?=[,\\s]+(?:a\\s+|an\\s+|the\\s+)?(?:\\d|\\$|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|small|medium|large|smaller|larger|bigger)\\b)'
   + ')(?:[\\s,;.:—–-]+|$)',
   'giu',
@@ -83,7 +89,7 @@ const REPAIR_ES = new RegExp(
   + ')'
   + '|,\\s+digo\\b'
   + '|\\s+digo(?=\\s+(?:un|una|el|la|los|las|\\d|\\$|' + ES_NUMBER_LOOKAHEAD + '|chica|chico|pequeñ[oa]|mediana|mediano|grande)\\b)'
-  + '|,\\s+perd[oó]n\\s*,(?=\\s*(?:un|una|el|la|los|las|mi|tu|su|\\d|\\$|' + ES_NUMBER_LOOKAHEAD + '|chica|chico|pequeñ[oa]|mediana|mediano|grande|cambiar|devolver|probador|recibo|efectivo|tarjeta|azul|rojo|roja|negro|negra|blanco|blanca|verde)\\b)'
+  + '|,\\s+perd[oó]n\\s*,(?=\\s*(?:un|una|el|la|los|las|mi|tu|su|con|sin|para|\\d|\\$|' + ES_NUMBER_LOOKAHEAD + '|chica|chico|pequeñ[oa]|mediana|mediano|grande|cambiar|devolver|probador|recibo|efectivo|tarjeta|cr[eé]dito|d[eé]bito|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|hoy|mañana|caliente|fr[ií][oa]|azul|rojo|roja|negro|negra|blanco|blanca|verde)\\b)'
   + ')(?:[\\s,;.:—–-]+|$)',
   'giu',
 );
@@ -111,6 +117,8 @@ function tokenCategory(raw, language) {
   if ((language === 'es' ? COLORS_ES : COLORS_EN).has(w)) return 'color';
   if ((language === 'es' ? ACTIONS_ES : ACTIONS_EN).has(w)) return 'action';
   if ((language === 'es' ? PAYMENT_ES : PAYMENT_EN).has(w)) return 'payment';
+  if ((language === 'es' ? DAYS_ES : DAYS_EN).has(w)) return 'day';
+  if ((language === 'es' ? MODS_ES : MODS_EN).has(w)) return 'mod';
   return null;
 }
 

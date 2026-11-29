@@ -57,6 +57,13 @@ export function prepareTextForSpeech(text, language) {
         `${d} ${d === '1' ? 'dólar' : 'dólares'} con ${c}`)
       .replace(/\$(\d+)\b/gu, (_, d) =>
         `${d} ${d === '1' ? 'dólar' : 'dólares'}`)
+      .replace(/#(\d+)\b/gu, 'número $1')
+      .replace(/\b(\d{1,2}):00(?=\s*(?:a\.?m\.?|p\.?m\.?)\b)/giu, '$1')
+      .replace(/\ba\s+las\s+(\d{1,2}):00\b/giu, 'a las $1 en punto')
+      .replace(/\b(\d{1,2}):30\b/gu, '$1 y media')
+      .replace(/\btalla\s+XXL\b/giu, 'talla doble extra grande')
+      .replace(/\btalla\s+XL\b/giu, 'talla extra grande')
+      .replace(/\btalla\s+XS\b/giu, 'talla extra chica')
       .replace(/(\d+)\s*%/gu, '$1 por ciento');
   } else {
     out = out
@@ -65,6 +72,10 @@ export function prepareTextForSpeech(text, language) {
         `${d} ${d === '1' ? 'dollar' : 'dollars'} and ${Number(c)} cents`)
       .replace(/\$(\d+)\b/gu, (_, d) =>
         `${d} ${d === '1' ? 'dollar' : 'dollars'}`)
+      .replace(/#(\d+)\b/gu, 'number $1')
+      .replace(/\b(\d{1,2}):00(?=\s*(?:a\.?m\.?|p\.?m\.?)\b)/giu, '$1')
+      .replace(/\bat\s+(\d{1,2}):00\b/giu, "at $1 o'clock")
+      .replace(/\bID\b/gu, 'I D')
       .replace(/(\d+)\s*%/gu, '$1 percent');
   }
   return out;

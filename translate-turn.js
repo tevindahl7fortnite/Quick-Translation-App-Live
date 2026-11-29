@@ -2,14 +2,23 @@ import { dataCacheName } from './assets.js';
 import { collapseRepeatedPhrases } from './echo-guard.js';
 import { runEngine } from './engine.js';
 import { hasLegacyQuickTranslation, hasLegacyTranslation, hasQuickTranslation } from './offline.js';
+import {
+  cleanSpokenDisfluencies,
+  counterPhrasebookOverride,
+  postprocessPragmatics,
+  preprocessForNmt,
+} from './pragmatics.js';
+
+export { counterPhrasebookOverride as retailOverride };
+const retailOverride = counterPhrasebookOverride;
 
 const MAX_CACHE = 512;
 const translationCache = new Map();
 let translator;
 let legacyTranslator;
 
-const SPANISH_QUESTION_START = /^(?:(?:hola|disculp[ae]|perd[oó]n|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|oye|oiga)[,\s]+)?(?:¿|(?:a\s+)?d[oó]nde\b|cu[aá]nto(?:s|as)?\b|cu[aá]ndo\b|c[oó]mo\s+(?:est[aá]s?|est[aá]n|puedo|se|llego|funciona)|qu[eé]\s+(?:hora|precio|talla|tama[ñn]o|es|son|hay|pas[oó]|recomienda|significa)|cu[aá]l(?:es)?\s+(?:es|son)|qui[eé]n\b|puedo\b|puede(?:s|n)?\b|podr[ií]a(?:s|n)?\b|tiene(?:s|n)?\b|hay\s+(?:un|una|alg[uú]n|alguna|ba[ñn]o|mesa|descuento|talla|cambio)|acepta(?:n|s)?\b|habla(?:s|n)?\s+(?:ingl[eé]s|espa[ñn]ol)|me\s+(?:puede(?:s)?|podr[ií]a(?:s)?|da(?:s)?|cobra(?:s)?|ayuda(?:s)?|entiende(?:s)?))\b/iu;
-const ENGLISH_QUESTION_START = /^(?:(?:hi|hello|excuse\s+me|sorry|pardon\s+me)[,\s]+)?(?:where\s+(?:is|are|can|do|did)|how\s+(?:much|many|do|does|did|can|could|long|far|are\s+you)|what\s+(?:is|are|time|size|price|kind|do|does)|when\s+(?:is|are|do|does|can|will)|which\s+(?:one|way|size)|who\s+(?:is|are|can)|can\s+(?:i|you|we|they)|could\s+(?:i|you|we)|would\s+you\b|do\s+you\b|does\s+(?:this|that|it)|is\s+(?:this|that|there|it)|are\s+(?:there|these|those|you)|may\s+i\b|have\s+you\s+got\b)\b/iu;
+const SPANISH_QUESTION_START = /^(?:(?:hola|disculp[ae]|perd[oó]n|buenos\s+d[ií]as|buen\s+d[ií]a|buenas\s+tardes|buenas\s+noches|oye|oiga)[,\s]+)?(?:¿|(?:a|de|hacia|hasta)?\s*d[oó]nde\b|cu[aá]nto(?:s|as)?\b|cu[aá]ndo\b|(?:por|para)\s+qu[eé]\b|(?:a|hasta)\s+qu[eé]\s+hora\b|(?:con|para|de)\s+qui[eé]n\b|c[oó]mo\s+(?:est[aá]s?|est[aá]n|puedo|se|llego|funciona|le)|qu[eé]\s+(?:hora|precio|talla|tama[ñn]o|es|son|hay|pas[oó]|recomienda|significa|tipo|desea|necesita|quiere)|cu[aá]l(?:es)?\s+(?:es|son)|qui[eé]n\b|puedo\b|puede(?:s|n)?\b|podr[ií]a(?:s|n)?\b|tiene(?:s|n)?\b|necesita(?:s|n)?\b|quiere(?:s|n)?\b|desea(?:s|n)?\b|hay\s+(?:un|una|alg[uú]n|alguna|ba[ñn]o|mesa|descuento|talla|cambio|estacionamiento|parqueo)|acepta(?:n|s)?\b|habla(?:s|n)?\s+(?:ingl[eé]s|espa[ñn]ol)|alguien\s+habla\b|(?:le|te)\s+puedo\s+ayudar\b|me\s+(?:puede(?:s)?|podr[ií]a(?:s)?|da(?:s)?|regala(?:s)?|trae(?:s)?|cobra(?:s)?|ayuda(?:s)?|entiende(?:s)?|permite(?:s)?)|algo\s+m[aá]s\b|(?:para\s+(?:comer\s+)?aqu[ií]|aqu[ií])\s+o\s+para\s+llevar\b|(?:efectivo|cash)\s+o\s+tarjeta\b|d[eé]bito\s+o\s+cr[eé]dito\b)\b/iu;
+const ENGLISH_QUESTION_START = /^(?:(?:hi|hello|hey|excuse\s+me|sorry|pardon\s+me)[,\s]+)?(?:where(?:'s|\s+(?:is|are|can|do|did))|how(?:'s|\s+(?:much|many|do|does|did|can|could|long|far|are\s+you|about))|what(?:'s|\s+(?:is|are|time|size|price|kind|name|do|does|can|about))|when(?:'s|\s+(?:is|are|do|does|can|will))|which\s+(?:one|way|size)|who(?:'s|\s+(?:is|are|can))|why\s+(?:is|are|do|does|did|can't)|can\s+(?:i|you|we|they)|could\s+(?:i|you|we)|would\s+you\b|will\s+(?:that|this|you)\b|do\s+(?:you|we|they)\b|does\s+(?:this|that|it|anyone)|is\s+(?:this|that|there|it)|are\s+(?:there|these|those|you)|may\s+i\b|have\s+you\s+got\b|anything\s+else\b|any\s+allergies\b|for\s+here\s+or\s+to\s+go\b|cash\s+or\s+card\b|debit\s+or\s+credit\b|need\s+a\s+bag\b|want\s+(?:a|your)\s+(?:bag|receipt)\b)/iu;
 const DANGLING_QUESTION_TAIL = /\b(?:el|la|los|las|un|una|unos|unas|del|al|mi|tu|su|the|a|an|my|your|our)$/iu;
 
 function createTranslator(registryPath) {
@@ -68,12 +77,8 @@ export async function preloadTranslator(signal) {
   }
 }
 
-function normalizePhrase(text) {
-  return text.toLowerCase().normalize('NFD').replace(/[¿?!.,¡…\p{M}]/gu, '').replace(/\s+/gu, ' ').trim();
-}
-
 export function normalizeSourceText(text, source) {
-  let out = text.replace(/\s+/gu, ' ').trim();
+  let out = cleanSpokenDisfluencies(text, source);
   if (!out) return '';
   out = out.replace(/^([¿¡]?)(\p{L})/u, (_, p, ch) => p + ch.toUpperCase());
   const hasEndPunct = /[.!?:;…]$/u.test(out);
@@ -84,7 +89,7 @@ export function normalizeSourceText(text, source) {
   }
   if (source === 'es' && out.endsWith('?')) {
     if (!out.includes('¿')) {
-      const vocative = out.match(/^((?:Hola|Disculp[ae]|Perd[oó]n|Buenos\s+d[ií]as|Buenas\s+tardes|Buenas\s+noches|Oye|Oiga),\s+)(.+)$/iu);
+      const vocative = out.match(/^((?:Hola|Disculp[ae]|Perd[oó]n|Buenos\s+d[ií]as|Buen\s+d[ií]a|Buenas\s+tardes|Buenas\s+noches|Oye|Oiga),\s+)(.+)$/iu);
       if (vocative) {
         const rest = vocative[2].replace(/^\p{L}/u, ch => ch.toLowerCase());
         out = `${vocative[1]}¿${rest}`;
@@ -92,138 +97,24 @@ export function normalizeSourceText(text, source) {
         out = '¿' + out;
       }
     }
-    const accentWord = (_m, lead, maybeSuffix) => {
+    const accentWord = (_m, prep, lead, maybeSuffix) => {
+      const prefix = typeof prep === 'string' ? prep : '';
       const suffix = typeof maybeSuffix === 'string' ? maybeSuffix : '';
       const map = { donde: 'dónde', cuanto: 'cuánto', cuando: 'cuándo', como: 'cómo', cual: 'cuál', quien: 'quién', que: 'qué' };
       const base = map[lead.toLowerCase()] ?? lead;
       const cased = lead[0] === lead[0].toUpperCase() ? base[0].toUpperCase() + base.slice(1) : base;
-      return '¿' + cased + suffix;
+      return '¿' + prefix + cased + suffix;
     };
     out = out
-      .replace(/¿(donde)\b/iu, accentWord)
-      .replace(/¿(cuanto)(s|as)?\b/iu, accentWord)
-      .replace(/¿(cuando)\b/iu, accentWord)
-      .replace(/¿(como)\b/iu, accentWord)
-      .replace(/¿(cual)(es)?\b/iu, accentWord)
-      .replace(/¿(quien)(es)?\b/iu, accentWord)
-      .replace(/¿(que)\b/iu, accentWord);
+      .replace(/¿((?:(?:a|de|hacia|hasta)\s+)?)(donde)\b/iu, accentWord)
+      .replace(/¿()(cuanto)(s|as)?\b/iu, accentWord)
+      .replace(/¿()(cuando)\b/iu, accentWord)
+      .replace(/¿()(como)\b/iu, accentWord)
+      .replace(/¿()(cual)(es)?\b/iu, accentWord)
+      .replace(/¿((?:(?:con|para|de)\s+)?)(quien)(es)?\b/iu, accentWord)
+      .replace(/¿((?:(?:por|para|a|hasta)\s+)?)(que)\b/iu, accentWord);
   }
   return out;
-}
-
-function coreRetailOverride(phrase, source, target) {
-  if (source === 'es' && target === 'en') {
-    if (phrase === 'si') return 'Yes.';
-    if (phrase === 'no') return 'No.';
-    if (phrase === 'hola') return 'Hello.';
-    if (phrase === 'buenos dias') return 'Good morning.';
-    if (phrase === 'buenas tardes') return 'Good afternoon.';
-    if (phrase === 'buenas noches') return 'Good evening.';
-    if (phrase === 'adios' || phrase === 'hasta luego') return 'Goodbye.';
-    if (phrase === 'gracias') return 'Thank you.';
-    if (phrase === 'muchas gracias') return 'Thank you very much.';
-    if (phrase === 'por favor') return 'Please.';
-    if (phrase === 'disculpe' || phrase === 'disculpa' || phrase === 'perdon') return 'Excuse me.';
-    if (phrase === 'un momento' || phrase === 'un momento por favor') return 'One moment, please.';
-    if (phrase === 'aqui tiene' || phrase === 'aqui tienes' || phrase === 'aqui esta') return 'Here you go.';
-    if (phrase === 'entiendes') return 'Do you understand?';
-    if (phrase === 'me entiendes') return 'Do you understand me?';
-    if (phrase === 'de nada') return "You're welcome.";
-    if (phrase === 'no hablo ingles') return "I don't speak English.";
-    if (phrase === 'habla espanol' || phrase === 'hablas espanol') return 'Do you speak Spanish?';
-    if (phrase === 'en que le puedo ayudar' || phrase === 'en que te puedo ayudar' || phrase === 'como le puedo ayudar') {
-      return 'How can I help you?';
-    }
-    if (phrase === 'necesito ayuda' || phrase === 'necesito ayuda por favor') return 'I need help, please.';
-    if (phrase === 'me puede ayudar' || phrase === 'me puedes ayudar' || phrase === 'me puede ayudar por favor') {
-      return 'Can you help me?';
-    }
-    if (/^donde (?:esta|queda) el bano$/u.test(phrase)) return 'Where is the bathroom?';
-    if (/^donde (?:estan|quedan) los banos$/u.test(phrase)) return 'Where are the bathrooms?';
-    if (/^donde (?:esta|queda) el probador$/u.test(phrase)) return 'Where is the fitting room?';
-    if (/^donde (?:estan|quedan) los probadores$/u.test(phrase)) return 'Where are the fitting rooms?';
-    if (phrase === 'cuanto cuesta' || phrase === 'cuanto es' || phrase === 'cuanto sale') return 'How much is it?';
-    if (/^(?:(?:disculp[ae]|perdon|hola) )?cuanto cuesta esto$/u.test(phrase)) {
-      return /^(?:disculp|perdon)/u.test(phrase) ? 'Excuse me, how much does this cost?' : 'How much does this cost?';
-    }
-    if (phrase === 'puedo pagar con tarjeta') return 'Can I pay by card?';
-    if (phrase === 'aceptan tarjeta' || phrase === 'acepta tarjeta') return 'Do you take card?';
-    if (phrase === 'aceptan efectivo' || phrase === 'acepta efectivo') return 'Do you take cash?';
-    if (phrase === 'con tarjeta por favor') return 'By card, please.';
-    if (phrase === 'en efectivo por favor') return 'In cash, please.';
-    if (phrase === 'tiene el recibo' || phrase === 'tienes el recibo') return 'Do you have the receipt?';
-    if (phrase === 'me da una bolsa por favor' || phrase === 'una bolsa por favor') return 'Could I get a bag, please?';
-    if (phrase === 'la cuenta por favor' || phrase === 'me trae la cuenta por favor' || phrase === 'me da la cuenta por favor') {
-      return 'Could I have the check, please?';
-    }
-  } else if (source === 'en' && target === 'es') {
-    if (phrase === 'yes' || phrase === 'yeah') return 'Sí.';
-    if (phrase === 'no') return 'No.';
-    if (phrase === 'hello' || phrase === 'hi') return 'Hola.';
-    if (phrase === 'good morning') return 'Buenos días.';
-    if (phrase === 'good afternoon') return 'Buenas tardes.';
-    if (phrase === 'good evening' || phrase === 'good night') return 'Buenas noches.';
-    if (phrase === 'goodbye' || phrase === 'bye') return 'Adiós.';
-    if (phrase === 'have a nice day' || phrase === 'have a good day') return 'Que tenga un buen día.';
-    if (phrase === 'please') return 'Por favor.';
-    if (phrase === 'excuse me') return 'Disculpe.';
-    if (phrase === 'sorry' || phrase === 'im sorry' || phrase === "i'm sorry") return 'Perdón.';
-    if (phrase === 'one moment' || phrase === 'one moment please' || phrase === 'just a moment') return 'Un momento, por favor.';
-    if (phrase === 'here you go' || phrase === 'here you are') return 'Aquí tiene.';
-    if (phrase === 'thank you' || phrase === 'thanks') return 'Gracias.';
-    if (phrase === 'thank you very much' || phrase === 'thanks a lot') return 'Muchas gracias.';
-    if (phrase === "you're welcome" || phrase === 'you are welcome') return 'De nada.';
-    if (phrase === 'how can i help you' || phrase === 'how may i help you') return '¿En qué le puedo ayudar?';
-    if (phrase === 'i need help' || phrase === 'i need help please') return 'Necesito ayuda, por favor.';
-    if (phrase === 'can you help me' || phrase === 'can you help me please') return '¿Me puede ayudar, por favor?';
-    if (phrase === 'do you understand') return '¿Entiendes?';
-    if (phrase === 'do you understand me') return '¿Me entiendes?';
-    if (phrase === 'do you speak spanish') return '¿Habla español?';
-    if (phrase === 'do you speak english') return '¿Habla inglés?';
-    if (phrase === "i don't speak spanish" || phrase === 'i do not speak spanish') return 'No hablo español.';
-    if (phrase === 'where is the bathroom' || phrase === 'where is the restroom') return '¿Dónde está el baño?';
-    if (phrase === 'where is the fitting room') return '¿Dónde está el probador?';
-    if (phrase === 'where are the fitting rooms') return '¿Dónde están los probadores?';
-    if (phrase === 'how much is it' || phrase === 'how much is this' || phrase === 'how much does this cost') return '¿Cuánto cuesta esto?';
-    if (phrase === 'can i pay by card' || phrase === 'can i pay with card' || phrase === 'can i pay with a card') return '¿Puedo pagar con tarjeta?';
-    if (phrase === 'do you take card' || phrase === 'do you accept cards' || phrase === 'do you take credit cards') return '¿Aceptan tarjeta?';
-    if (phrase === 'do you take cash' || phrase === 'do you accept cash') return '¿Aceptan efectivo?';
-    if (phrase === 'do you have the receipt' || phrase === 'do you have your receipt') return '¿Tiene el recibo?';
-    if (phrase === 'would you like a bag' || phrase === 'do you need a bag') return '¿Necesita una bolsa?';
-    if (/^(?:can|could|may) (?:i|we) (?:get|have) the check(?: please)?$/u.test(phrase) || phrase === 'the check please' || phrase === 'check please') {
-      return '¿Me trae la cuenta, por favor?';
-    }
-    if (phrase === 'intended') return 'intencionado';
-  }
-  return undefined;
-}
-
-const COMPOUND_LEAD_ES = /^(hola|buenos dias|buenas tardes|buenas noches|disculpe|disculpa|perdon)\s+(.+)$/u;
-const COMPOUND_LEAD_EN = /^(hello|hi|good morning|good afternoon|good evening|excuse me|sorry)\s+(.+)$/u;
-
-export function retailOverride(text, source, target) {
-  const phrase = normalizePhrase(text);
-  const direct = coreRetailOverride(phrase, source, target);
-  if (direct) return direct;
-
-  // Fast-path compound greeting/opener + common counter phrase ("Buenos días, ¿dónde está el baño?")
-  const leadMatch = phrase.match(source === 'es' ? COMPOUND_LEAD_ES : COMPOUND_LEAD_EN);
-  if (leadMatch) {
-    const leadTrans = coreRetailOverride(leadMatch[1], source, target);
-    const tailTrans = coreRetailOverride(leadMatch[2], source, target);
-    if (leadTrans && tailTrans) {
-      const cleanLead = leadTrans.replace(/[.!?]+$/u, '');
-      if (target === 'es' && tailTrans.startsWith('¿')) {
-        const lowerTail = '¿' + tailTrans[1].toLowerCase() + tailTrans.slice(2);
-        return `${cleanLead}, ${lowerTail}`;
-      }
-      const lowerTail = /^(?:I\b|I'm\b|I'd\b)/u.test(tailTrans)
-        ? tailTrans
-        : tailTrans[0].toLowerCase() + tailTrans.slice(1);
-      return `${cleanLead}, ${lowerTail}`;
-    }
-  }
-  return undefined;
 }
 
 function cleanTranslation(translated, sourceText, source, target) {
@@ -245,7 +136,7 @@ function cleanTranslation(translated, sourceText, source, target) {
     if (/\btalla\s+mediana\b/iu.test(sourceText)) {
       out = out.replace(/\baverage\s+size\b/giu, m => m[0] === 'A' ? 'Medium size' : 'medium size');
     }
-    if (/\b(?:devolver|cambiar|compra)\b/iu.test(sourceText) && /\bticket\b/iu.test(sourceText)) {
+    if (/\b(?:devolver|cambiar|compra|pagar|caja|tienda)\b/iu.test(sourceText) && /\bticket\b/iu.test(sourceText)) {
       out = out.replace(/\bticket\b/giu, m => m[0] === 'T' ? 'Receipt' : 'receipt');
     }
   } else if (target === 'es') {
@@ -256,6 +147,7 @@ function cleanTranslation(translated, sourceText, source, target) {
     if (out.startsWith('¡') && !out.includes('!')) out = out.slice(1).trim();
     if (out.endsWith('?') && !out.includes('¿')) out = '¿' + out;
   }
+  out = postprocessPragmatics(out, sourceText, source, target);
   // Collapse accidental duplicate sentences or clauses when source did not repeat.
   if (collapseRepeatedPhrases(sourceText) === sourceText.replace(/\s+/gu, ' ').trim()) {
     out = collapseRepeatedPhrases(out);
@@ -348,6 +240,7 @@ export function splitSentences(text, language) {
 
 async function runBergamot(getEngine, clearEngine, text, source, target, signal) {
   let engine;
+  const nmtInput = preprocessForNmt(text, source);
   const controller = new AbortController();
   const stop = () => controller.abort();
   signal.addEventListener('abort', stop, { once: true });
@@ -356,7 +249,7 @@ async function runBergamot(getEngine, clearEngine, text, source, target, signal)
   try {
     engine = await getEngine();
     if (controller.signal.aborted) throw new Error('Translation stopped');
-    const translated = await engine.translate({ from: source, to: target, text }, { signal: controller.signal });
+    const translated = await engine.translate({ from: source, to: target, text: nmtInput }, { signal: controller.signal });
     return translated.target.text.trim();
   } catch (error) {
     if (signal.aborted || isBenignCancel(error)) throw error;
@@ -374,6 +267,7 @@ async function runBergamotBatch(getEngine, clearEngine, texts, source, target, s
     return [await runBergamot(getEngine, clearEngine, texts[0], source, target, signal)];
   }
   let engine;
+  const nmtInputs = texts.map(t => preprocessForNmt(t, source));
   const controller = new AbortController();
   const stop = () => controller.abort();
   signal.addEventListener('abort', stop, { once: true });
@@ -382,7 +276,7 @@ async function runBergamotBatch(getEngine, clearEngine, texts, source, target, s
   try {
     engine = await getEngine();
     if (controller.signal.aborted) throw new Error('Translation stopped');
-    const res = await engine.translateBatch({ from: source, to: target, texts }, { signal: controller.signal });
+    const res = await engine.translateBatch({ from: source, to: target, texts: nmtInputs }, { signal: controller.signal });
     return res.targets.map(t => t.trim());
   } catch (error) {
     if (signal.aborted || isBenignCancel(error)) throw error;
@@ -517,7 +411,7 @@ async function translateSingleTurn(prepared, source, target, signal) {
   }
 
   const cacheKey = `${source}:${target}:${prepared}`;
-  const legacyOpus = () => runEngine('translate', { text: prepared, source, target });
+  const legacyOpus = () => runEngine('translate', { text: preprocessForNmt(prepared, source), source, target });
   const tryLegacyBergamot = () => runBergamot(
     getLegacyTranslator,
     () => { legacyTranslator = undefined; },
