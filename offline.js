@@ -1,6 +1,7 @@
 import {
   dataCacheName,
   defaultVoiceProfile,
+  getVoiceLanguageAssets,
   getVoiceProfileAssets,
   legacyQuickTranslationAssets,
   legacyVoiceModels,
@@ -17,6 +18,7 @@ const listeners = new Set();
 let selectedVoiceId = readStoredVoice();
 let refreshUiCallback;
 let downloadVoicePackCallback;
+let backgroundVoiceFetches = new Map();
 
 function readStoredVoice() {
   try {
@@ -31,7 +33,7 @@ function getStateSnapshot() {
     offlineReady: isOfflineReady(),
     online: navigator.onLine,
     selectedVoice: selectedVoiceId,
-    cachedVoices: Object.keys(voiceProfiles).filter(isVoiceProfileCached),
+    cachedVoices: Object.keys(voiceProfiles).filter(id => hasNaturalVoice('es', id) || isVoiceProfileCached(id)),
   };
 }
 
@@ -97,6 +99,46 @@ export async function ensureActiveVoiceDownloaded() {
   if (selectedVoiceId === 'system' || isVoiceProfileCached(selectedVoiceId)) return true;
   if (!downloadVoicePackCallback) return false;
   return downloadVoicePackCallback();
+}
+
+/**
+ * Quietly caches a single language's neural HD voice (e.g. Spanish es_MX-claude-high)
+ * in the background when online so natural Spanish works out-of-the-box without manual setup.
+ */
+export async function ensureVoiceLanguageDownloaded(language = 'es', profileId = selectedVoiceId) {
+  if (!profileId || profileId === 'system' || !voiceProfiles[profileId]) return false;
+  if (hasNaturalVoice(language, profileId)) return true;
+  if (!navigator.onLine || typeof globalThis.caches?.open !== 'function') return false;
+
+  const key = `${profileId}:${language}`;
+  if (backgroundVoiceFetches.has(key)) return backgroundVoiceFetches.get(key);
+
+  const job = (async () => {
+    try {
+      const cache = await readCache();
+      const needed = getVoiceLanguageAssets(language, profileId).filter(url => !cachedUrls.has(url));
+      let cursor = 0;
+      const concurrency = Math.min(2, Math.max(1, needed.length));
+      await Promise.all(Array.from({ length: concurrency }, async () => {
+        while (cursor < needed.length) {
+          const url = needed[cursor++];
+          await cache.add(new Request(url, { mode: 'cors', credentials: 'omit' }));
+          cachedUrls.add(url);
+        }
+      }));
+      refreshUiCallback?.();
+      notifyListeners();
+      return true;
+    } catch (err) {
+      console.debug(`Background ${language} HD voice cache skipped`, err);
+      return false;
+    } finally {
+      backgroundVoiceFetches.delete(key);
+    }
+  })();
+
+  backgroundVoiceFetches.set(key, job);
+  return job;
 }
 
 export function hasQuickTranslation(source, target) {

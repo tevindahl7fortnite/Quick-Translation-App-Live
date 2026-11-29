@@ -1,7 +1,7 @@
 import { dataCacheName, modelRevisions, runtime } from './assets.js';
 import { collapseRepeatedPhrases } from './echo-guard.js';
 import { createIncrementalMelExtractor } from './mel-extractor.js';
-import { synthesizeNatural, warmNaturalVoiceModel } from './natural-voice.js';
+import { prepareTextForSpeech, synthesizeNatural, warmNaturalVoiceModel } from './natural-voice.js';
 import { shortenEncoder } from './whisper-encoder.js';
 
 const modelOptions = { device: 'wasm', dtype: 'q8' };
@@ -935,9 +935,10 @@ export async function naturalVoice(text, language, voiceId) {
 export async function offlineVoice(text, language) {
   const voice = await phonemizer();
   voice.set_voice(language === 'es' ? 'es-419' : 'en-us');
+  const spoken = prepareTextForSpeech(text, language);
   const chunks = [];
   let length = 0;
-  voice.synthesize(text, samples => {
+  voice.synthesize(spoken, samples => {
     if (samples?.length) {
       chunks.push(Float32Array.from(samples, sample => sample / 32768));
       length += samples.length;

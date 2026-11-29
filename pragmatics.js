@@ -50,7 +50,7 @@ export function cleanSpokenDisfluencies(rawText, language) {
 
     out = out
       .replace(/,\s*(?:u+m+|u+h+|e+r+m*|you know)\s*,\s*/giu, ', ')
-      .replace(/\b(?:u+m+|u+h+)\s+(?=\p{L})/giu, '');
+      .replace(/\b(?:u+m+|u+h+)\s+(?!oh\b)(?=\p{L})/giu, '');
   }
 
   if (!out) return '';
@@ -165,8 +165,8 @@ export function postprocessPragmatics(translated, sourceText, source, target) {
 function coreCounterOverride(phrase, source, target) {
   if (source === 'es' && target === 'en') {
     // Affirmations, greetings & closers
-    if (phrase === 'si' || phrase === 'claro' || phrase === 'claro que si' || phrase === 'por supuesto' || phrase === 'como no') return 'Yes, of course.';
-    if (phrase === 'si' ) return 'Yes.';
+    if (phrase === 'si') return 'Yes.';
+    if (phrase === 'claro' || phrase === 'claro que si' || phrase === 'por supuesto' || phrase === 'como no') return 'Yes, of course.';
     if (phrase === 'no') return 'No.';
     if (phrase === 'hola') return 'Hello.';
     if (phrase === 'buenos dias' || phrase === 'buen dia') return 'Good morning.';

@@ -74,10 +74,10 @@ export const voiceProfiles = {
   mateo: {
     id: 'mateo',
     label: 'Mateo',
-    subtitle: 'Clear · Male',
-    size: 'Optional · about 121 MB (22 kHz HD)',
+    subtitle: 'Warm · Male (MX)',
+    size: 'Optional · about 120 MB (22 kHz HD)',
     en: { url: voiceRoot + 'en/en_US/ryan/medium/en_US-ryan-medium.onnx', speakerId: 0 },
-    es: { url: voiceRoot + 'es/es_ES/davefx/medium/es_ES-davefx-medium.onnx', speakerId: 0 },
+    es: { url: voiceRoot + 'es/es_MX/ald/medium/es_MX-ald-medium.onnx', speakerId: 0 },
   },
   clara: {
     id: 'clara',
@@ -93,7 +93,7 @@ export const voiceProfiles = {
     subtitle: 'Calm · Male',
     size: 'Optional · about 134 MB (22 kHz HD)',
     en: { url: voiceRoot + 'en/en_US/hfc_male/medium/en_US-hfc_male-medium.onnx', speakerId: 0 },
-    es: { url: voiceRoot + 'es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx', speakerId: 0 },
+    es: { url: voiceRoot + 'es/es_ES/davefx/medium/es_ES-davefx-medium.onnx', speakerId: 0 },
   },
 };
 
@@ -101,7 +101,7 @@ export const defaultVoiceProfile = 'maya';
 
 export const legacyVoiceModels = {
   en: voiceRoot + 'en/en_US/lessac/low/en_US-lessac-low.onnx',
-  es: voiceRoot + 'es/es_MX/ald/medium/es_MX-ald-medium.onnx',
+  es: voiceRoot + 'es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx',
 };
 
 export const voiceModels = {
@@ -109,15 +109,27 @@ export const voiceModels = {
   es: voiceProfiles.maya.es.url,
 };
 
-export function getVoiceProfileAssets(profileId = defaultVoiceProfile) {
+export function getVoiceLanguageAssets(language, profileId = defaultVoiceProfile) {
   const profile = voiceProfiles[profileId] ?? voiceProfiles[defaultVoiceProfile];
+  const spec = profile[language] ?? profile.es;
   return [
     runtime.espeak,
     runtime.espeakData,
-    profile.en.url,
-    profile.en.url + '.json',
+    spec.url,
+    spec.url + '.json',
+  ];
+}
+
+export function getVoiceProfileAssets(profileId = defaultVoiceProfile) {
+  const profile = voiceProfiles[profileId] ?? voiceProfiles[defaultVoiceProfile];
+  // Put Spanish HD voice assets ahead of English so Spanish neural playback unlocks first!
+  return [
+    runtime.espeak,
+    runtime.espeakData,
     profile.es.url,
     profile.es.url + '.json',
+    profile.en.url,
+    profile.en.url + '.json',
   ];
 }
 

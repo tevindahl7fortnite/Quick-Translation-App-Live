@@ -17,9 +17,10 @@ function getSentences(text, language) {
   return Array.from(segmenter.segment(trimmed), item => item.segment.trim()).filter(Boolean);
 }
 
-// Split a sentence into prosodic sub-clauses while preserving internal commas/colons/dashes
-// so Piper VITS renders natural human breath pauses and pitch resets instead of rushing flatly.
-export function splitProsodicClauses(sentence) {
+// Split a sentence into prosodic sub-clauses at major breath boundaries while keeping short
+// 1-2 word Spanish openers ("Sí, claro", "Hola, buenos días", "De nada, con gusto") connected
+// when mergeShortOpeners is enabled so Spanish cross-word spirantization ([β]/[ð]/[ɣ]) and synalepha stay fluid.
+export function splitProsodicClauses(sentence, { mergeShortOpeners = false } = {}) {
   const parts = [];
   const pattern = /([,;:—–]+)(?=\s|$)/gu;
   let lastIndex = 0;
@@ -28,12 +29,19 @@ export function splitProsodicClauses(sentence) {
     const chunk = sentence.slice(lastIndex, match.index).trim();
     const rawMark = match[1];
     const mark = rawMark.includes(';') ? ';' : rawMark.includes(':') ? ':' : ',';
+    const wordCount = chunk ? chunk.split(/\s+/u).length : 0;
+    const restText = sentence.slice(match.index + match[0].length).trim();
+    const restWords = restText ? restText.split(/\s+/u).length : 0;
+    if (mergeShortOpeners && mark === ',' && (wordCount <= 2 || restWords <= 1)) {
+      continue;
+    }
     if (chunk) parts.push({ text: chunk, pauseMark: mark });
     lastIndex = match.index + match[0].length;
   }
   const tail = sentence.slice(lastIndex).trim();
   if (tail) {
-    const endPunct = tail.match(/[.!?]+$/u)?.[0]?.[0] ?? '.';
+    const endMarks = tail.match(/[.!?]+$/u)?.[0] ?? '.';
+    const endPunct = endMarks.includes('?') ? '?' : endMarks.includes('!') ? '!' : '.';
     const cleanTail = tail.replace(/[.!?;:,—–]+$/u, '').trim();
     if (cleanTail) parts.push({ text: cleanTail, endMark: endPunct });
   } else if (parts.length) {
@@ -43,7 +51,7 @@ export function splitProsodicClauses(sentence) {
   return parts;
 }
 
-// Normalize currency, percentages, and standalone "No." before feeding espeak-ng
+// Normalize currency, percentages, abbreviations, times, and standalone "No." before feeding TTS
 // so Spanish "$15" reads naturally as "15 dólares" (never "dólar 15") and "No." never reads as "Número/Number".
 export function prepareTextForSpeech(text, language) {
   let out = (text ?? '').trim();
@@ -64,6 +72,14 @@ export function prepareTextForSpeech(text, language) {
       .replace(/\btalla\s+XXL\b/giu, 'talla doble extra grande')
       .replace(/\btalla\s+XL\b/giu, 'talla extra grande')
       .replace(/\btalla\s+XS\b/giu, 'talla extra chica')
+      .replace(/\bSr\.(?=[.!?,;:\s]|$)/gu, 'señor')
+      .replace(/\bSra\.(?=[.!?,;:\s]|$)/gu, 'señora')
+      .replace(/\bSrta\.(?=[.!?,;:\s]|$)/gu, 'señorita')
+      .replace(/\bDr\.(?=[.!?,;:\s]|$)/gu, 'doctor')
+      .replace(/\bDra\.(?=[.!?,;:\s]|$)/gu, 'doctora')
+      .replace(/\bUds\.(?=[.!?,;:\s]|$)/gu, 'ustedes')
+      .replace(/\bUd\.(?=[.!?,;:\s]|$)/gu, 'usted')
+      .replace(/\bPIN\b/gu, 'pin')
       .replace(/(\d+)\s*%/gu, '$1 por ciento');
   } else {
     out = out
@@ -86,14 +102,16 @@ export function buildSentencePhonemeIds(sentence, config, phonemizer, language =
   const map = config.phoneme_id_map;
   const pad = map._ ?? [0];
   const ids = [...(map['^'] ?? []), ...pad];
-  const clauses = splitProsodicClauses(spokenSentence);
+  const clauses = splitProsodicClauses(spokenSentence, { mergeShortOpeners: language === 'es' });
 
   for (let i = 0; i < clauses.length; i++) {
     const { text, pauseMark, endMark } = clauses[i];
     const cleanInput = text.replace(/[¿¡"«»()]/gu, '').trim();
     if (!cleanInput) continue;
 
-    const ipa = phonemizer.synthesize_ipa(cleanInput).ipa.trim().normalize('NFD').replaceAll('_', '');
+    // Pass ? / ! intonation cue to espeak-ng so Spanish final-syllable stress & vowels shape naturally
+    const espeakText = (endMark === '?' || endMark === '!') ? cleanInput + endMark : cleanInput;
+    const ipa = phonemizer.synthesize_ipa(espeakText).ipa.trim().normalize('NFD').replaceAll('_', '');
     for (const ch of ipa) {
       const tokens = map[ch];
       if (tokens) ids.push(...tokens, ...pad);
@@ -135,8 +153,8 @@ export function polishVoiceAudio(rawSamples, sampleRate = 22050) {
   for (let i = 0; i < len; i++) sum += rawSamples[start + i];
   const dc = sum / len;
 
-  // Gentle 1-pole warmth roll-off at 8.8 kHz removes ultrasonic VITS vocoder fizz
-  const fc = Math.min(8800, sampleRate * 0.43);
+  // Gentle ultrasonic roll-off at 10.2 kHz removes 11 kHz Nyquist vocoder fizz while preserving crisp Spanish 's'/'ch' air
+  const fc = Math.min(10200, sampleRate * 0.46);
   const alpha = 1 - Math.exp((-2 * Math.PI * fc) / sampleRate);
   let lp = 0;
   let peak = 0;
@@ -267,12 +285,17 @@ export async function synthesizeNatural(text, language, { Tensor, Session, phone
   const sentences = getSentences(text, language);
   if (!sentences.length) return;
 
-  // Tuned VITS inference parameters for warmer, less buzzy, relaxed human articulation
-  const noiseScale = Math.min(config.inference?.noise_scale ?? 0.667, 0.62);
-  const lengthScale = (config.inference?.length_scale ?? 1.0) * 1.03;
-  const noiseW = Math.min(config.inference?.noise_w ?? 0.8, 0.72);
+  // Language-tuned VITS prosody: preserve full stochastic melodic contour & crisp syllable rhythm in Spanish
+  const isSpanish = language === 'es';
+  const noiseScale = isSpanish
+    ? (config.inference?.noise_scale ?? 0.667)
+    : Math.min(config.inference?.noise_scale ?? 0.667, 0.63);
+  const lengthScale = (config.inference?.length_scale ?? 1.0) * (isSpanish ? 0.98 : 1.02);
+  const noiseW = isSpanish
+    ? Math.max(config.inference?.noise_w ?? 0.8, 0.82)
+    : Math.min(config.inference?.noise_w ?? 0.8, 0.75);
   const multiSpeaker = (config.num_speakers ?? 1) > 1;
-  const pauseSamples = Math.round(sampleRate * 0.13); // Natural 130 ms breath between sentences
+  const pauseSamples = Math.round(sampleRate * (isSpanish ? 0.10 : 0.13));
 
   const renderedChunks = [];
   let totalLength = 0;

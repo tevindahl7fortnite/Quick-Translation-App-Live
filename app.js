@@ -1,8 +1,10 @@
 import { runEngine, cancelCaption, resetEngine } from './engine.js';
 import { isSpeakerEchoBleed } from './echo-guard.js';
+import { prepareTextForSpeech } from './natural-voice.js';
 import {
   setupOffline,
   ensureActiveVoiceDownloaded,
+  ensureVoiceLanguageDownloaded,
   getSelectedVoice,
   hasNaturalVoice,
   isOfflineReady,
@@ -76,7 +78,9 @@ const REPLY_CONTINUITY_MS = 25000;
 const ARENA_SAMPLES = 26 * 16000; // Reusable 26-second 16 kHz contiguous audio arena
 const NUMERIC_SENSITIVE = /\d|\b(?:thir|four|fif|six|seven|eigh|nine)teen\b|\b(?:twen|thir|for|fif|six|seven|eigh|nine)ty\b|\b(?:quince|cincuenta|sesenta|setenta)\b/iu;
 const NOVELTY_VOICE = /\b(?:albert|bad news|bahh|bells|boing|bubbles|cellos|deranged|good news|hysterical|jester|organ|superstar|trinoids|whisper|wobble|zarvox|eddy|flo|grandma|grandpa|reed|rocko|sandy|shelley)\b/i;
-const PREFERRED_VOICE = /\b(?:samantha|ava|allison|nicky|alex|siri|paulina|m[oó]nica|juan|angelica|carlos|jorge|marisol)\b/i;
+const PREFERRED_VOICE = /\b(?:samantha|ava|allison|nicky|alex|siri|paulina|ang[eé]lica|paloma|ximena|sabina|dalia|juan|carlos|jorge|diego|alonso|marisol|m[oó]nica)\b/i;
+const MALE_VOICE_NAME = /\b(?:juan|carlos|jorge|diego|alonso|andres|andr[eé]s|raul|ra[uú]l|alex|daniel|aaron|nathan|tom|fred|ryan|leo|mateo)\b/i;
+const FEMALE_VOICE_NAME = /\b(?:paulina|ang[eé]lica|paloma|ximena|sabina|dalia|marisol|m[oó]nica|soledad|lucia|luc[ií]a|samantha|ava|allison|nicky|victoria|karen)\b/i;
 
 let current;
 let captionJob;
@@ -228,20 +232,37 @@ function refreshSystemVoiceCache() {
   bestSystemVoices.clear();
   const list = window.speechSynthesis?.getVoices?.() ?? [];
   if (!list.length) return;
+  const activePersona = getSelectedVoice();
+  const wantsMale = activePersona === 'mateo' || activePersona === 'leo';
+
   for (const lang of ['en', 'es']) {
-    // Strictly prefer local on-device voices so SpeechSynthesis never hangs on network or desyncs onend timing.
     const localCandidates = list.filter(v =>
       v.localService && v.lang.toLowerCase().split(/[-_]/)[0] === lang,
     );
     const allCandidates = localCandidates.length
       ? localCandidates
       : list.filter(v => v.lang.toLowerCase().split(/[-_]/)[0] === lang);
-    const score = v => (/\b(?:siri|natural|premium|enhanced)\b/i.test(v.name) ? 14 : 0)
+
+    const localeScore = tag => {
+      const norm = tag.toLowerCase().replace('_', '-');
+      if (lang === 'es') {
+        if (norm === 'es-mx') return 8;
+        if (norm === 'es-us' || norm === 'es-419') return 7;
+        if (norm.startsWith('es-ar') || norm.startsWith('es-co') || norm.startsWith('es-cl')) return 4;
+        return 1;
+      }
+      return norm === 'en-us' ? 6 : 2;
+    };
+
+    const score = v => (/\b(?:siri|natural|premium|enhanced)\b/i.test(v.name) ? 18 : 0)
       + (PREFERRED_VOICE.test(v.name) ? 6 : 0)
-      + (v.lang === locales[lang] ? 4 : 0)
-      + (v.localService ? 4 : 0)
+      + localeScore(v.lang)
+      + (wantsMale && MALE_VOICE_NAME.test(v.name) ? 5 : 0)
+      + (!wantsMale && FEMALE_VOICE_NAME.test(v.name) ? 5 : 0)
+      + (v.localService ? 5 : 0)
       + Number(Boolean(v.default))
-      - (NOVELTY_VOICE.test(v.name) ? 30 : 0);
+      - (NOVELTY_VOICE.test(v.name) ? 35 : 0);
+
     allCandidates.sort((a, b) => score(b) - score(a));
     if (allCandidates[0] && score(allCandidates[0]) > -10) {
       bestSystemVoices.set(lang, allCandidates[0]);
@@ -467,6 +488,9 @@ function listen(session, { playReadyChime = false } = {}) {
   clearTimeout(session.timer);
   session.timer = undefined;
   session.queuedLiveTranslate = undefined;
+  if (session.context && session.context.state !== 'running') {
+    session.context.resume().catch(() => {});
+  }
   resetLiveCard();
   if (playReadyChime) {
     playTurnCue(session.context, 'ready');
@@ -965,16 +989,17 @@ function updateTranscriptTurn(item, text, language, translated, target) {
   resetLiveCard();
 }
 
-function speakWithSystemVoice(owner, text, voice, fallbackLocale) {
+function speakWithSystemVoice(owner, text, voice, fallbackLocale, language) {
   if (!window.speechSynthesis) return Promise.resolve({ played: false, started: false });
   return new Promise(resolve => {
     if (speechSynthesis.speaking || speechSynthesis.pending) {
       speechSynthesis.cancel();
     }
-    const utterance = new SpeechSynthesisUtterance(text);
+    const spokenText = prepareTextForSpeech(text, language);
+    const utterance = new SpeechSynthesisUtterance(spokenText);
     utterance.lang = voice?.lang ?? fallbackLocale;
     if (voice) utterance.voice = voice;
-    utterance.rate = 0.98;
+    utterance.rate = language === 'es' ? 0.96 : 0.98;
     let started = false;
     let settled = false;
     let watchdog;
@@ -1050,7 +1075,7 @@ async function speak(owner, text, language, isAlive = () => current === owner) {
   if (!bestSystemVoices.size) refreshSystemVoiceCache();
   const systemVoice = bestSystemVoices.get(language);
   if (window.speechSynthesis) {
-    const sysResult = await speakWithSystemVoice(owner, text, systemVoice, locales[language]);
+    const sysResult = await speakWithSystemVoice(owner, text, systemVoice, locales[language], language);
     // Never fall through to eSpeak if SpeechSynthesis already started uttering audio!
     if (sysResult.played || sysResult.started) {
       return { played: true, mode: 'system' };
@@ -1068,8 +1093,11 @@ async function speak(owner, text, language, isAlive = () => current === owner) {
   }
 }
 
-function playSamples(owner, samples, sampleRate) {
+async function playSamples(owner, samples, sampleRate) {
   if (!samples?.length) return false;
+  if (owner.context.state !== 'running') {
+    await owner.context.resume().catch(() => {});
+  }
   const buffer = owner.context.createBuffer(1, samples.length, sampleRate);
   buffer.copyToChannel(samples, 0);
   const audio = owner.context.createBufferSource();
@@ -1281,6 +1309,8 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
     if (current !== session) return;
     if (!translated) {
       display('working', 'Try that again', 'Speak close to the phone and pause when you finish.');
+      setSplitTopPane({ state: 'ready', statusText: 'Intenta de nuevo' });
+      setSplitBottomPane({ state: 'ready', statusText: 'Try again' });
       session.timer = setTimeout(() => listen(session), 800);
       return;
     }
@@ -1449,6 +1479,18 @@ syncChimeUi();
 refreshSystemVoiceCache();
 window.speechSynthesis?.addEventListener?.('voiceschanged', refreshSystemVoiceCache);
 
+function autoWarmSpanishNeuralVoice() {
+  const voiceId = getSelectedVoice();
+  if (voiceId === 'system' || !navigator.onLine || navigator.connection?.saveData) return;
+  if (hasNaturalVoice('es', voiceId)) {
+    warmInstalledVoices();
+    return;
+  }
+  ensureVoiceLanguageDownloaded('es', voiceId).then(ok => {
+    if (ok) warmInstalledVoices();
+  }).catch(() => {});
+}
+
 // Choreograph Start / Boot Splash Screen (auto-lifts in 1.15s, or tap anywhere to enter immediately)
 if (bootSplash) {
   const bootTimer = setTimeout(finishBootSplash, 1180);
@@ -1459,6 +1501,7 @@ if (bootSplash) {
 } else {
   document.body.removeAttribute('data-booting');
 }
+setTimeout(autoWarmSpanishNeuralVoice, 1400);
 
 const VOICE_LABELS = { maya: 'Maya HD', mateo: 'Mateo HD', clara: 'Clara HD', leo: 'Leo HD', system: 'Siri' };
 function syncDrawerSummary(selectedVoice = getSelectedVoice(), offlineReady = isOfflineReady()) {
@@ -1504,7 +1547,8 @@ voiceGrid?.addEventListener('click', event => {
   if (!id) return;
   stopActiveReplay();
   setSelectedVoice(id);
-  warmInstalledVoices();
+  refreshSystemVoiceCache();
+  autoWarmSpanishNeuralVoice();
 });
 
 voiceSampleBtn?.addEventListener('click', async () => {
@@ -1515,21 +1559,21 @@ voiceSampleBtn?.addEventListener('click', async () => {
   stopActiveReplay();
   if (current && (current.processing || current.frameCount > 0)) return;
 
+  const sampleLang = languageSelect.value === 'es' ? 'en' : 'es';
   const voiceId = getSelectedVoice();
-  if (voiceId !== 'system' && !isVoiceProfileCached(voiceId)) {
+  if (voiceId !== 'system' && !hasNaturalVoice(sampleLang, voiceId)) {
     if (!navigator.onLine) return;
     if (voiceSampleLabel) voiceSampleLabel.textContent = 'Loading…';
     voiceSampleBtn.disabled = true;
-    const downloaded = await ensureActiveVoiceDownloaded();
+    const downloaded = await ensureVoiceLanguageDownloaded(sampleLang, voiceId);
     voiceSampleBtn.disabled = false;
     if (voiceSampleLabel) voiceSampleLabel.textContent = 'Sample';
-    if (!downloaded) return;
+    if (!downloaded && !window.speechSynthesis) return;
   }
 
-  // Audition a natural bilingual greeting (Spanish then English) in the selected persona
-  const sampleLang = languageSelect.value === 'es' ? 'en' : 'es';
+  // Audition a natural greeting in the selected persona
   const sampleText = sampleLang === 'es'
-    ? '¡Hola! ¿En qué te puedo ayudar hoy?'
+    ? '¡Hola! ¿En qué le puedo ayudar hoy?'
     : 'Hi there, how can I help you today?';
   await replayTurnAudio(voiceSampleBtn, voiceSampleLabel, sampleText, sampleLang, 'Sample');
 });
