@@ -13,21 +13,28 @@ function getSentences(text, language) {
   return Array.from(segmenter.segment(text), item => item.segment);
 }
 
-export async function synthesizeNatural(text, language, { Tensor, Session, phonemizer }) {
+export async function warmNaturalVoiceModel(language, { Session }) {
+  if (!language || (voice && voice.language === language)) return;
   const url = voiceModels[language];
+  if (!url) return;
+  const cache = await caches.open(dataCacheName);
+  const [model, configFile] = await Promise.all([cache.match(url), cache.match(url + '.json')]);
+  if (!model || !configFile) return;
+  if (voice) {
+    await voice.session.release();
+    voice = undefined;
+  }
+  const config = await configFile.json();
+  const session = await Session.create(new Uint8Array(await model.arrayBuffer()), {
+    executionProviders: ['wasm'],
+  });
+  voice = { language, config, session };
+}
+
+export async function synthesizeNatural(text, language, { Tensor, Session, phonemizer }) {
   if (!voice || voice.language !== language) {
-    const cache = await caches.open(dataCacheName);
-    const [model, configFile] = await Promise.all([cache.match(url), cache.match(url + '.json')]);
-    if (!model || !configFile) return;
-    if (voice) {
-      await voice.session.release();
-      voice = undefined;
-    }
-    const config = await configFile.json();
-    const session = await Session.create(new Uint8Array(await model.arrayBuffer()), {
-      executionProviders: ['wasm'],
-    });
-    voice = { language, config, session };
+    await warmNaturalVoiceModel(language, { Session });
+    if (!voice || voice.language !== language) return;
   }
 
   const { config, session } = voice;

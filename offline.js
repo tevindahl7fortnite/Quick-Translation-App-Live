@@ -10,6 +10,24 @@ import {
 } from './assets.js';
 
 let cachedUrls = new Set();
+const listeners = new Set();
+
+function notifyListeners() {
+  const state = { offlineReady: isOfflineReady(), online: navigator.onLine };
+  for (const fn of listeners) {
+    try { fn(state); } catch {}
+  }
+}
+
+export function isOfflineReady() {
+  return offlineAssets.every(url => cachedUrls.has(url));
+}
+
+export function onOfflineStateChange(fn) {
+  listeners.add(fn);
+  fn({ offlineReady: isOfflineReady(), online: navigator.onLine });
+  return () => listeners.delete(fn);
+}
 
 export function hasNaturalVoice(language) {
   const model = voiceModels[language];
@@ -60,19 +78,24 @@ export function setupOffline() {
 
   serviceWorker.addEventListener('controllerchange', refresh);
   window.addEventListener('pageshow', refresh);
+  window.addEventListener('online', notifyListeners);
+  window.addEventListener('offline', notifyListeners);
   refresh();
   for (const pack of packs) {
     pack.button.addEventListener('click', () => download(pack));
   }
 
   async function refresh() {
-    if (downloading || !serviceWorker.controller) return;
+    if (downloading) return;
     try {
       await readCache();
-      for (const pack of packs) {
-        if (pack.assets.every(url => cachedUrls.has(url))) showReady(pack);
-        else if (pack.button.hidden) showAvailable(pack);
+      if (serviceWorker.controller) {
+        for (const pack of packs) {
+          if (pack.assets.every(url => cachedUrls.has(url))) showReady(pack);
+          else if (pack.button.hidden) showAvailable(pack);
+        }
       }
+      notifyListeners();
     } catch (error) {
       console.warn('Offline storage unavailable', error);
     }
@@ -89,16 +112,28 @@ export function setupOffline() {
       await waitForController(serviceWorker);
       const cache = await readCache();
       const missing = pack.assets.filter(url => !cachedUrls.has(url));
-      pack.progress.max = pack.assets.length;
-      pack.progress.value = pack.assets.length - missing.length;
+      const total = pack.assets.length;
+      let completed = total - missing.length;
+      pack.progress.max = total;
+      pack.progress.value = completed;
       pack.progress.hidden = false;
-      pack.status.textContent = 'Downloading. Keep this page open.';
-      for (const url of missing) {
-        await cache.add(new Request(url, { mode: 'cors', credentials: 'omit' }));
-        cachedUrls.add(url);
-        pack.progress.value++;
-      }
+      pack.status.textContent = `Downloading (${completed} / ${total})… Keep this page open.`;
+
+      let cursor = 0;
+      const concurrency = Math.min(3, Math.max(1, missing.length));
+      const workers = Array.from({ length: concurrency }, async () => {
+        while (cursor < missing.length) {
+          const url = missing[cursor++];
+          await cache.add(new Request(url, { mode: 'cors', credentials: 'omit' }));
+          cachedUrls.add(url);
+          completed++;
+          pack.progress.value = completed;
+          pack.status.textContent = `Downloading (${completed} / ${total})… Keep this page open.`;
+        }
+      });
+      await Promise.all(workers);
       showReady(pack);
+      notifyListeners();
     } catch (error) {
       console.warn('Offline download failed', error);
       pack.status.textContent = error.name === 'QuotaExceededError'

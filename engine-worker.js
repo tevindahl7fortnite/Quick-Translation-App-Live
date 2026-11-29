@@ -18,13 +18,16 @@ self.addEventListener('message', ({ data }) => {
           await warmRecognition();
           break;
         case 'warmVoice':
-          await warmPhonemizer();
+          await warmPhonemizer(data.language);
           break;
         case 'preview':
           if (id === newestCaption) {
             result = await recognize(data.samples, {
               isStale: () => id !== newestCaption,
               sourceLanguage: data.sourceLanguage,
+              draftTokens: data.draftTokens,
+              draftLanguage: data.draftLanguage,
+              isFinalCandidate: data.isFinalCandidate,
               onText: partial => {
                 if (id === newestCaption) self.postMessage({ id, partial });
               },
@@ -35,6 +38,8 @@ self.addEventListener('message', ({ data }) => {
         case 'recognize':
           result = await recognize(data.samples, {
             sourceLanguage: data.sourceLanguage,
+            draftTokens: data.draftTokens,
+            draftLanguage: data.draftLanguage,
             onText: partial => self.postMessage({ id, partial }),
           });
           break;

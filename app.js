@@ -1,5 +1,5 @@
 import { runEngine, cancelCaption, resetEngine } from './engine.js';
-import { setupOffline, hasNaturalVoice } from './offline.js';
+import { setupOffline, hasNaturalVoice, isOfflineReady, onOfflineStateChange } from './offline.js';
 import { prepareTranslator, preloadTranslator, translateLive, translateTurn } from './translate-turn.js';
 import { createSpeechDetector, frameSeconds } from './speech-detector.js';
 import { applyFollowUpCorrection, applySelfCorrection } from './self-repair.js';
@@ -8,6 +8,7 @@ const toggle = document.querySelector('#toggle');
 const mic = document.querySelector('#mic');
 const status = document.querySelector('#status');
 const instruction = document.querySelector('#instruction');
+const modePill = document.querySelector('#mode-pill');
 const languageSelect = document.querySelector('#spoken-language');
 const review = document.querySelector('#turn-review');
 const reviewChoices = document.querySelector('#review-choices');
@@ -25,8 +26,37 @@ const turnTemplate = document.querySelector('#turn-template');
 const names = { en: 'English', es: 'Español' };
 const locales = { en: 'en-US', es: 'es-MX' };
 const FOLLOWUP_WINDOW_MS = 12000;
+
 let current;
 let captionJob;
+let sharedWarmPromise;
+let backgroundPreloadStarted = false;
+
+function resetAllEngines(error) {
+  sharedWarmPromise = undefined;
+  resetEngine(error);
+}
+
+function ensureWarmSpeech() {
+  if (!sharedWarmPromise) {
+    sharedWarmPromise = runEngine('warm').catch(error => {
+      sharedWarmPromise = undefined;
+      throw error;
+    });
+  }
+  return sharedWarmPromise;
+}
+
+function warmModelsWhenCached() {
+  if (backgroundPreloadStarted || !isOfflineReady()) return;
+  backgroundPreloadStarted = true;
+  setTimeout(() => {
+    ensureWarmSpeech().catch(() => {});
+    preloadTranslator().catch(() => {});
+    const warmVoiceLang = hasNaturalVoice('es') ? 'es' : (hasNaturalVoice('en') ? 'en' : undefined);
+    if (warmVoiceLang) runEngine('warmVoice', { language: warmVoiceLang }).catch(() => {});
+  }, 160);
+}
 
 function display(phase, title, help) {
   mic.dataset.phase = phase;
@@ -38,6 +68,40 @@ function pulseRevised(element) {
   element.classList.remove('revised');
   void element.offsetWidth;
   element.classList.add('revised');
+}
+
+function normCompare(text) {
+  return (text ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\p{M}¿¡.,!?;:…"'()—–-]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+function renderCaptionWords(container, text, stableRef) {
+  if (!stableRef) {
+    container.textContent = text;
+    return;
+  }
+  const words = text.trim().split(/\s+/u);
+  const stableWords = stableRef.trim().split(/\s+/u);
+  let common = 0;
+  const limit = Math.min(words.length, stableWords.length);
+  while (common < limit && normCompare(words[common]) === normCompare(stableWords[common])) {
+    common++;
+  }
+  if (common === 0 || common === words.length) {
+    container.textContent = text;
+    return;
+  }
+  const confirmedSpan = document.createElement('span');
+  confirmedSpan.className = 'confirmed';
+  confirmedSpan.textContent = words.slice(0, common).join(' ') + ' ';
+  const tailSpan = document.createElement('span');
+  tailSpan.className = 'streaming-tail';
+  tailSpan.textContent = words.slice(common).join(' ');
+  container.replaceChildren(confirmedSpan, tailSpan);
 }
 
 function resetLiveCard() {
@@ -57,11 +121,12 @@ function close(session, title = 'Ready to listen', help = 'Tap Start listening. 
   if (current !== session) return;
   current = undefined;
   clearTimeout(session.timer);
-  clearTimeout(session.liveTranslateTimer);
+  session.queuedLiveTranslate = undefined;
   session.abort.abort();
   session.finishReview?.();
   cancelCaption();
-  if (session.processing) resetEngine(new Error('Conversation stopped'));
+  captionJob = undefined;
+  if (session.processing) resetAllEngines(new Error('Conversation stopped'));
   session.stream?.getTracks().forEach(track => track.stop());
   session.input?.disconnect();
   session.capture?.disconnect();
@@ -77,15 +142,18 @@ function close(session, title = 'Ready to listen', help = 'Tap Start listening. 
 
 function listen(session) {
   if (current !== session) return;
-  clearTimeout(session.liveTranslateTimer);
+  session.queuedLiveTranslate = undefined;
   resetLiveCard();
   session.frames = [];
   session.lead = [];
-  session.nextCaption = 0.75;
+  session.nextCaption = 0.30;
   session.previewLanguage = undefined;
   session.lastPreview = undefined;
   session.lastVoicedFrame = 0;
   session.lastLiveSource = '';
+  session.lastLiveLang = undefined;
+  session.stableLiveSource = '';
+  session.lastLiveTranslation = '';
   session.liveTranslateSeq = (session.liveTranslateSeq ?? 0) + 1;
   session.liveTranslating = false;
   session.detector.reset();
@@ -95,7 +163,7 @@ function listen(session) {
   session.listening = true;
   const language = names[languageSelect.value];
   display('listening', language ? 'Listening for ' + language + '…' : 'Listening…',
-    'Speak close to the phone. Pause when you’re done.');
+    'Speak close to the phone. Live translation streams as you speak.');
 }
 
 function captureFrame(session, frame) {
@@ -103,13 +171,14 @@ function captureFrame(session, frame) {
   const { voiced, rms } = session.detector.inspect(frame);
   if (!session.frames.length) {
     session.lead.push({ frame, voiced, rms });
-    if (session.lead.length > 16) session.lead.shift();
+    if (session.lead.length > 22) session.lead.shift();
     if (!voiced) return;
-    const speechFrames = session.lead.slice(-12).filter(block => block.voiced);
-    if (speechFrames.length < 6) return;
-    // A steady tone can resemble a vowel to the voice detector. Wait for a syllable-like change.
-    const levels = speechFrames.map(block => block.rms);
-    if (Math.max(...levels) < Math.min(...levels) * 1.35) return;
+    const recentWindow = session.lead.slice(-14);
+    const speechFrames = session.lead.slice(-11).filter(block => block.voiced);
+    if (speechFrames.length < 5) return;
+    // Reject steady fan/hum drones by checking loudness envelope across the onset window.
+    const levels = recentWindow.map(block => block.rms);
+    if (Math.max(...levels) < Math.max(0.0001, Math.min(...levels)) * 1.32) return;
     session.frames = session.lead.map(block => block.frame);
     session.sourceLanguage = languageSelect.value === 'auto' ? undefined : languageSelect.value;
     session.voiceTime = speechFrames.length * frameSeconds;
@@ -121,37 +190,55 @@ function captureFrame(session, frame) {
     captionText.textContent = 'Listening…';
     liveTranslationBlock.hidden = true;
     caption.hidden = false;
-    display('recording', 'Listening to you…', 'Translation writes live as you speak.');
+    display('recording', 'Listening to you…', 'Translation streams live as you speak.');
     return;
   }
+
   session.frames.push(frame);
   session.quietTime = voiced ? 0 : session.quietTime + frameSeconds;
   if (voiced) {
     session.voiceTime += frameSeconds;
     session.lastVoicedFrame = session.frames.length;
   }
-  const endSilence = session.voiceTime < 1.1 ? 0.48 : 0.56;
+
+  const endSilence = session.voiceTime < 1.0 ? 0.42 : 0.48;
   if (session.quietTime < endSilence && session.frames.length * frameSeconds < 25) {
-    if (session.warmReady && !captionJob && session.voiceTime >= session.nextCaption
-      && session.frames.length * frameSeconds <= 22 && session.quietTime < 0.35) {
-      previewCaption(session);
+    if (session.warmReady && !captionJob && session.frames.length * frameSeconds <= 23) {
+      if (session.quietTime < 0.18 && session.voiceTime >= session.nextCaption) {
+        previewCaption(session, { isFinalCandidate: false });
+      } else if (
+        session.quietTime >= 0.18
+        && session.voiceTime >= 0.16
+        && (!session.lastPreview
+          || session.lastPreview.coveredVoicedFrame < session.lastVoicedFrame
+          || !session.lastPreview.isFinalCandidate)
+      ) {
+        // Speculatively run full-precision recognition during the end-of-speech pause
+        // so the turn finishes nearly instantaneously once the pause completes.
+        previewCaption(session, { isFinalCandidate: true });
+      }
     }
     return;
   }
-  if (session.voiceTime < 0.16) {
+
+  if (session.voiceTime < 0.14) {
     listen(session);
     return;
   }
+
   session.listening = false;
   caption.dataset.streaming = 'false';
   session.stream.getAudioTracks().forEach(track => { track.enabled = false; });
-  const trim = Math.max(0, Math.floor((session.quietTime - 0.22) / frameSeconds));
-  const finalFrames = trim ? session.frames.slice(0, -trim) : session.frames;
+  const keepFrames = Math.min(session.frames.length, session.lastVoicedFrame + 13);
+  const finalFrames = session.frames.slice(0, keepFrames);
   const lastVoicedFrame = session.lastVoicedFrame;
   const cachedPreview = session.lastPreview;
+  const activeJob = (captionJob?.session === session && captionJob.recording === session.frames)
+    ? captionJob
+    : undefined;
   session.frames = [];
   session.lead = [];
-  processTurn(session, finalFrames, { cachedPreview, lastVoicedFrame });
+  processTurn(session, finalFrames, { cachedPreview, lastVoicedFrame, activeJob });
 }
 
 function resolveWithRepairs(session, rawText, language) {
@@ -170,85 +257,162 @@ function resolveWithRepairs(session, rawText, language) {
   return { text: repaired.text, corrected: repaired.corrected, isFollowUp: false };
 }
 
-function scheduleLiveTranslation(session, text, language) {
+function scheduleLiveTranslation(session, text, language, { isPartial = false } = {}) {
   const target = language === 'en' ? 'es' : 'en';
   const seq = ++session.liveTranslateSeq;
-  clearTimeout(session.liveTranslateTimer);
+  const request = { text, language, target, seq, isPartial };
 
-  const run = async () => {
-    if (current !== session || seq !== session.liveTranslateSeq) return;
+  const execute = async req => {
+    if (current !== session || req.seq !== session.liveTranslateSeq) return;
     session.liveTranslating = true;
     try {
-      const translated = await translateLive(text, language, target, session.abort.signal);
-      if (current !== session || seq !== session.liveTranslateSeq || !translated) return;
-      captionTargetLabel.textContent = names[target] + ' · Live';
-      captionTranslation.lang = target;
-      const changedEarlier = captionTranslation.textContent
-        && !translated.toLowerCase().startsWith(captionTranslation.textContent.toLowerCase().slice(0, 12));
+      const translated = await translateLive(req.text, req.language, req.target, session.abort.signal);
+      if (current !== session || req.seq !== session.liveTranslateSeq || !translated) return;
+
+      const prevTrans = session.lastLiveTranslation ?? '';
+      const normPrev = normCompare(prevTrans);
+      const normNext = normCompare(translated);
+      if (req.isPartial && normPrev && normNext.length < normPrev.length && normPrev.startsWith(normNext)) {
+        return;
+      }
+
+      const changedEarlier = Boolean(
+        prevTrans && normPrev.length >= 6
+        && !normNext.startsWith(normPrev.slice(0, Math.min(12, normPrev.length - 2))),
+      );
+      session.lastLiveTranslation = translated;
+      captionTargetLabel.textContent = names[req.target] + ' · Live';
+      captionTranslation.lang = req.target;
       captionTranslation.textContent = translated;
       liveTranslationBlock.hidden = false;
       if (changedEarlier) pulseRevised(liveTranslationBlock);
     } finally {
-      if (seq === session.liveTranslateSeq) session.liveTranslating = false;
+      session.liveTranslating = false;
+      const next = session.queuedLiveTranslate;
+      if (next && current === session && next.seq === session.liveTranslateSeq) {
+        session.queuedLiveTranslate = undefined;
+        void execute(next);
+      }
     }
   };
 
   if (!session.liveTranslating) {
-    void run();
+    session.queuedLiveTranslate = undefined;
+    void execute(request);
   } else {
-    session.liveTranslateTimer = setTimeout(() => { void run(); }, 110);
+    session.queuedLiveTranslate = request;
   }
 }
 
-function showCaption(session, rawText, language) {
+function showCaption(session, rawText, language, { isPartial = false } = {}) {
   const { text, corrected } = resolveWithRepairs(session, rawText, language);
   if (!text) return;
+
   const prev = session.lastLiveSource ?? '';
+  const normPrev = normCompare(prev);
+  const normNext = normCompare(text);
+
+  // Prevent flicker when a new streaming preview pass re-emits the already-displayed prefix.
+  if (
+    isPartial
+    && !corrected
+    && prev
+    && session.lastLiveLang === language
+    && normNext.length < normPrev.length
+    && normPrev.startsWith(normNext)
+  ) {
+    return;
+  }
+
   const revisedEarlier = Boolean(
-    prev && prev.length >= 6
-    && !text.toLowerCase().startsWith(prev.toLowerCase().slice(0, Math.min(12, prev.length - 2))),
+    prev && normPrev.length >= 6
+    && !normNext.startsWith(normPrev.slice(0, Math.min(12, normPrev.length - 2))),
   );
   session.lastLiveSource = text;
+  session.lastLiveLang = language;
+  if (!isPartial) {
+    session.stableLiveSource = text;
+  }
+
   captionSourceLabel.textContent = names[language] + ' · Live';
   captionBadge.hidden = !corrected;
   captionText.lang = language;
-  captionText.textContent = text;
+  renderCaptionWords(captionText, text, session.stableLiveSource);
   caption.hidden = false;
   if (corrected || revisedEarlier) pulseRevised(captionText);
-  scheduleLiveTranslation(session, text, language);
+  scheduleLiveTranslation(session, text, language, { isPartial });
 }
 
-function previewCaption(session) {
+function previewCaption(session, { isFinalCandidate = false } = {}) {
   const recording = session.frames;
-  const frameCount = recording.length;
-  const samples = combineFrames(recording);
+  const coveredVoicedFrame = session.lastVoicedFrame;
+  const startedVoiceTime = session.voiceTime;
+  const sliceEnd = isFinalCandidate
+    ? Math.min(recording.length, coveredVoicedFrame + 13)
+    : recording.length;
+  const samples = combineFrames(recording, sliceEnd);
   const hintLanguage = session.sourceLanguage ?? session.previewLanguage;
-  captionJob = runEngine(
+  const draftTokens = session.lastPreview?.tokens;
+  const draftLanguage = session.lastPreview?.language;
+
+  const job = {
+    session,
+    recording,
+    frameCount: sliceEnd,
+    sampleCount: samples.length,
+    coveredVoicedFrame,
+    isFinalCandidate,
+    promise: null,
+  };
+
+  job.promise = runEngine(
     'preview',
-    { samples, sourceLanguage: hintLanguage },
+    {
+      samples,
+      sourceLanguage: hintLanguage,
+      draftTokens,
+      draftLanguage,
+      isFinalCandidate,
+    },
     [samples.buffer],
     partial => {
       if (partial?.text && current === session && session.listening && session.frames === recording) {
-        showCaption(session, partial.text, partial.language);
+        showCaption(session, partial.text, partial.language, { isPartial: true });
       }
     },
   )
     .then(result => {
-      if (result?.text && current === session && session.listening && session.frames === recording) {
-        if (!session.sourceLanguage && result.margin >= 2.2) {
+      if (result?.text && current === session) {
+        if (!session.sourceLanguage && result.margin >= 2.0) {
           session.previewLanguage = result.language;
         }
-        session.lastPreview = { ...result, frameCount, sampleCount: samples.length };
-        showCaption(session, result.text, result.language);
+        const enriched = {
+          ...result,
+          frameCount: sliceEnd,
+          sampleCount: samples.length,
+          coveredVoicedFrame,
+          isFinalCandidate,
+        };
+        if (session.listening && session.frames === recording) {
+          session.lastPreview = enriched;
+          showCaption(session, result.text, result.language, { isPartial: false });
+        }
+        return enriched;
       }
+      return undefined;
     })
-    .catch(error => console.debug('Live caption update failed', error))
+    .catch(error => {
+      console.debug('Live caption update failed', error);
+      return undefined;
+    })
     .finally(() => {
-      captionJob = undefined;
-      if (current === session && session.listening) {
-        session.nextCaption = session.voiceTime + 0.40;
+      if (captionJob === job) captionJob = undefined;
+      if (current === session && session.listening && session.frames === recording) {
+        session.nextCaption = Math.max(session.voiceTime + 0.06, startedVoiceTime + 0.22);
       }
     });
+
+  captionJob = job;
 }
 
 function addToTranscript(text, language, translated, target, corrected = false) {
@@ -284,9 +448,12 @@ function updateTranscriptTurn(item, text, language, translated, target) {
   resetLiveCard();
 }
 
-function combineFrames(frames) {
-  const samples = new Float32Array(frames.length * 320);
-  frames.forEach((frame, i) => samples.set(frame, i * 320));
+function combineFrames(frames, count = frames.length) {
+  const limit = Math.min(count, frames.length);
+  const samples = new Float32Array(limit * 320);
+  for (let i = 0; i < limit; i++) {
+    samples.set(frames[i], i * 320);
+  }
   return samples;
 }
 
@@ -295,7 +462,7 @@ function speakWithSystemVoice(session, text, voice) {
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = voice.lang;
     utterance.voice = voice;
-    utterance.rate = 0.95;
+    utterance.rate = 0.98;
     let watchdog;
     function finish(played) {
       clearTimeout(watchdog);
@@ -405,9 +572,9 @@ function confirmTurn(session, choices) {
   });
 }
 
-async function processTurn(session, frames, { cachedPreview, lastVoicedFrame } = {}) {
+async function processTurn(session, frames, { cachedPreview, lastVoicedFrame, activeJob } = {}) {
   session.processing = true;
-  clearTimeout(session.liveTranslateTimer);
+  session.queuedLiveTranslate = undefined;
   display('working', 'Finishing translation…', 'Pause while the app finishes this turn.');
   try {
     if (!session.warmReady) {
@@ -416,27 +583,49 @@ async function processTurn(session, frames, { cachedPreview, lastVoicedFrame } =
       if (current !== session) return;
     }
 
-    // Reuse the latest high-confidence live preview immediately when it already covered all voiced audio
-    // (always run full-padding final verification if digits/prices are present).
+    // If an in-flight preview or speculative pause pass already captured all voiced frames,
+    // await it instead of discarding its almost-completed Whisper computation.
+    let bestPreview = cachedPreview;
+    if (activeJob && activeJob.coveredVoicedFrame >= lastVoicedFrame) {
+      const inFlight = await activeJob.promise;
+      if (current !== session) return;
+      if (inFlight?.text) bestPreview = inFlight;
+    } else {
+      cancelCaption();
+    }
+
+    const coversAllSpeech = Boolean(
+      bestPreview?.text && bestPreview.coveredVoicedFrame >= lastVoicedFrame,
+    );
+    const hasDigits = Boolean(bestPreview?.text && /\d/.test(bestPreview.text));
     const canPromotePreview = Boolean(
-      cachedPreview?.text
-      && cachedPreview.confident
-      && cachedPreview.confidence >= 0.85
-      && !/\d/.test(cachedPreview.text)
-      && cachedPreview.sampleCount >= 20000
-      && cachedPreview.frameCount >= lastVoicedFrame,
+      coversAllSpeech
+      && bestPreview.confident
+      && (
+        (bestPreview.isFinalCandidate && (bestPreview.confidence >= 0.88 || (!hasDigits && bestPreview.confidence >= 0.74)))
+        || (!hasDigits && bestPreview.confidence >= 0.82 && bestPreview.sampleCount >= 14400)
+      ),
     );
 
     let result;
     if (canPromotePreview) {
-      cancelCaption();
-      result = cachedPreview;
+      result = bestPreview;
     } else {
       cancelCaption();
       const samples = combineFrames(frames);
-      result = await runEngine('recognize', { samples, sourceLanguage: session.sourceLanguage }, [samples.buffer], partial => {
-        if (current === session) showCaption(session, partial.text, partial.language);
-      });
+      result = await runEngine(
+        'recognize',
+        {
+          samples,
+          sourceLanguage: session.sourceLanguage,
+          draftTokens: bestPreview?.tokens,
+          draftLanguage: bestPreview?.language,
+        },
+        [samples.buffer],
+        partial => {
+          if (current === session) showCaption(session, partial.text, partial.language, { isPartial: true });
+        },
+      );
     }
     if (current !== session) return;
 
@@ -454,7 +643,7 @@ async function processTurn(session, frames, { cachedPreview, lastVoicedFrame } =
       return;
     }
     session.liveTranslateSeq++;
-    clearTimeout(session.liveTranslateTimer);
+    session.queuedLiveTranslate = undefined;
     captionSourceLabel.textContent = names[language] + ' · Spoken';
     captionBadge.hidden = !corrected;
     captionText.lang = language;
@@ -467,7 +656,7 @@ async function processTurn(session, frames, { cachedPreview, lastVoicedFrame } =
     if (current !== session) return;
     if (!translated) {
       display('working', 'Try that again', 'Speak close to the phone and pause when you finish.');
-      session.timer = setTimeout(() => listen(session), 1000);
+      session.timer = setTimeout(() => listen(session), 800);
       return;
     }
 
@@ -484,12 +673,12 @@ async function processTurn(session, frames, { cachedPreview, lastVoicedFrame } =
     const played = await speak(session, translated, target);
     if (current !== session) return;
     display('working', played ? 'Ready for the next turn' : 'Voice playback unavailable',
-      played ? 'Wait for Listening… before the next person speaks.' : 'Read the translation below. Listening resumes shortly.');
-    session.timer = setTimeout(() => listen(session), 700);
+      played ? 'Listening resumes now.' : 'Read the translation below. Listening resumes shortly.');
+    session.timer = setTimeout(() => listen(session), 300);
   } catch (error) {
     if (current !== session) return;
     console.error(error);
-    resetEngine(error);
+    resetAllEngines(error);
     close(session, 'Translation interrupted', navigator.onLine
       ? 'Tap Start listening to try again.'
       : 'If the offline download is incomplete, reconnect and finish it.');
@@ -518,8 +707,16 @@ async function start() {
     detector.catch(() => {});
     const resumed = session.context.resume();
     resumed.catch(() => {});
-    session.warm = runEngine('warm').then(() => { session.warmReady = true; });
+    session.warm = ensureWarmSpeech().then(() => { session.warmReady = true; });
     session.warm.catch(() => {});
+
+    // Start warming Bergamot in its own worker immediately in parallel when offline assets are cached.
+    if (isOfflineReady()) {
+      preloadTranslator(session.abort.signal).catch(() => {});
+    } else {
+      prepareTranslator().catch(error => console.debug('Translator will load on demand', error));
+    }
+
     if (window.speechSynthesis) {
       const unlock = new SpeechSynthesisUtterance('Ready');
       unlock.volume = 0;
@@ -548,18 +745,18 @@ async function start() {
     session.capture.connect(session.context.destination);
     preparingModel = true;
     listen(session);
-    prepareTranslator().catch(error => console.debug('Translator will load on demand', error));
     await session.warm;
     if (current !== session) return;
     preloadTranslator(session.abort.signal).catch(error => console.debug('Translator preload skipped', error));
-    if (hasNaturalVoice('en') || hasNaturalVoice('es')) {
-      runEngine('warmVoice').catch(() => {});
+    const warmVoiceLang = hasNaturalVoice('es') ? 'es' : (hasNaturalVoice('en') ? 'en' : undefined);
+    if (warmVoiceLang) {
+      runEngine('warmVoice', { language: warmVoiceLang }).catch(() => {});
     }
   } catch (error) {
     if (current !== session) return;
     console.error(error);
     if (preparingModel) {
-      resetEngine(error);
+      resetAllEngines(error);
       close(session, 'Speech model failed to load', navigator.onLine
         ? 'Tap Start listening to try again.'
         : 'Connect to Wi-Fi and download offline files below.');
@@ -572,6 +769,22 @@ async function start() {
 }
 
 setupOffline();
+
+onOfflineStateChange(({ offlineReady, online }) => {
+  if (modePill) {
+    modePill.dataset.ready = String(offlineReady);
+    if (offlineReady && !online) {
+      modePill.textContent = 'Offline active';
+    } else if (offlineReady) {
+      modePill.textContent = 'Offline ready';
+    } else if (online) {
+      modePill.textContent = 'Online · On-device';
+    } else {
+      modePill.textContent = 'Offline · Setup needed';
+    }
+  }
+  if (offlineReady) warmModelsWhenCached();
+});
 
 languageSelect.addEventListener('change', () => {
   if (current?.listening && !current.frames.length) listen(current);

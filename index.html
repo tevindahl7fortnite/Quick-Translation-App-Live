@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101617">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Easy Translater">
   <meta name="description" content="Hands-free English and Spanish voice translation.">
   <title>Easy Translater</title>
@@ -17,7 +19,10 @@
   <main>
     <header>
       <div class="brand" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-      <div class="languages">English <span aria-hidden="true">↔</span> Español</div>
+      <div class="header-pills">
+        <span id="mode-pill" class="mode-pill" data-ready="false">On-device</span>
+        <div class="languages">English <span aria-hidden="true">↔</span> Español</div>
+      </div>
     </header>
     <section class="panel" aria-labelledby="title">
       <h1 id="title">Easy Translater</h1>

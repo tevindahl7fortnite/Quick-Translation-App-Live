@@ -76,6 +76,8 @@ export class CancelledError extends Error {}
 
         this.downloadTimeout = 'downloadTimeout' in this.options ? parseInt(this.options.downloadTimeout) : 60000;
 
+        this.modelCacheName = this.options.modelCacheName || 'easy-translater-models-v1';
+
         /**
          * registry of all available models and their urls
          * @type {Promise<Model[]>}
@@ -346,6 +348,18 @@ export class CancelledError extends Error {}
      * @returns {Promise<ArrayBuffer>}
      */
     async fetch(url, checksum, extra) {
+        if (this.modelCacheName && typeof globalThis.caches?.open === 'function') {
+            try {
+                const cache = await globalThis.caches.open(this.modelCacheName);
+                const cached = await cache.match(url, {ignoreVary: true});
+                if (cached?.ok) {
+                    return await cached.arrayBuffer();
+                }
+            } catch (err) {
+                console.debug('Direct model cache read skipped:', err);
+            }
+        }
+
         // Rig up a timeout cancel signal for our fetch
         const controller = new AbortController();
         const abort = () => controller.abort();
@@ -360,6 +374,7 @@ export class CancelledError extends Error {}
                 extra?.signal?.addEventListener('abort', abort);
 
             const options = {
+                mode: 'cors',
                 credentials: 'omit',
                 signal: controller.signal,
             };
@@ -375,9 +390,25 @@ export class CancelledError extends Error {}
             // Start downloading the url, using the hex checksum to ask
             // `fetch()` to verify the download using subresource integrity 
             const response = await fetch(url, options);
+            if (!response.ok)
+                throw new Error(`HTTP ${response.status} fetching ${url}`);
 
             // Finish downloading (or crash due to timeout)
-            return await response.arrayBuffer();
+            const buffer = await response.arrayBuffer();
+
+            if (this.modelCacheName && typeof globalThis.caches?.open === 'function') {
+                const copy = buffer.slice(0);
+                globalThis.caches.open(this.modelCacheName)
+                    .then(cache => cache.put(url, new Response(copy, {
+                        headers: {
+                            'Content-Type': 'application/octet-stream',
+                            'Content-Length': String(copy.byteLength),
+                        }
+                    })))
+                    .catch(err => console.debug('Model cache save skipped:', err));
+            }
+
+            return buffer;
 
         } finally {
             if (timeout)

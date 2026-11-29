@@ -1,17 +1,23 @@
+import { dataCacheName } from './assets.js';
 import { runEngine } from './engine.js';
 import { hasLegacyQuickTranslation, hasLegacyTranslation, hasQuickTranslation } from './offline.js';
 
-const MAX_CACHE = 256;
+const MAX_CACHE = 512;
 const translationCache = new Map();
 let translator;
 let legacyTranslator;
+
+const SPANISH_QUESTION_START = /^(?:(?:hola|disculp[ae]|perd[oó]n|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|oye|oiga)[,\s]+)?(?:¿|(?:a\s+)?d[oó]nde\b|cu[aá]nto(?:s|as)?\b|cu[aá]ndo\b|c[oó]mo\s+(?:est[aá]s?|est[aá]n|puedo|se|llego|funciona)|qu[eé]\s+(?:hora|precio|talla|tama[ñn]o|es|son|hay|pas[oó]|recomienda|significa)|cu[aá]l(?:es)?\s+(?:es|son)|qui[eé]n\b|puedo\b|puede(?:s|n)?\b|podr[ií]a(?:s|n)?\b|tiene(?:s|n)?\b|hay\s+(?:un|una|alg[uú]n|alguna|ba[ñn]o|mesa|descuento|talla|cambio)|acepta(?:n|s)?\b|habla(?:s|n)?\s+(?:ingl[eé]s|espa[ñn]ol)|me\s+(?:puede(?:s)?|podr[ií]a(?:s)?|da(?:s)?|cobra(?:s)?|ayuda(?:s)?|entiende(?:s)?))\b/iu;
+const ENGLISH_QUESTION_START = /^(?:(?:hi|hello|excuse\s+me|sorry|pardon\s+me)[,\s]+)?(?:where\s+(?:is|are|can|do|did)|how\s+(?:much|many|do|does|did|can|could|long|far|are\s+you)|what\s+(?:is|are|time|size|price|kind|do|does)|when\s+(?:is|are|do|does|can|will)|which\s+(?:one|way|size)|who\s+(?:is|are|can)|can\s+(?:i|you|we|they)|could\s+(?:i|you|we)|would\s+you\b|do\s+you\b|does\s+(?:this|that|it)|is\s+(?:this|that|there|it)|are\s+(?:there|these|those|you)|may\s+i\b|have\s+you\s+got\b)\b/iu;
+const DANGLING_QUESTION_TAIL = /\b(?:el|la|los|las|un|una|unos|unas|de|del|al|a|en|con|por|para|mi|tu|su|the|a|an|to|for|with|in|on|at|of|my|your|our|this|that)$/iu;
 
 function createTranslator(registryPath) {
   return import('./vendor/bergamot/translator.js').then(({ LatencyOptimisedTranslator }) =>
     new LatencyOptimisedTranslator({
       registryUrl: new URL(registryPath, import.meta.url).href,
+      modelCacheName: dataCacheName,
       downloadTimeout: 25000,
-      cacheSize: 4096,
+      cacheSize: 8192,
     }),
   );
 }
@@ -65,22 +71,70 @@ function normalizePhrase(text) {
   return text.toLowerCase().normalize('NFD').replace(/[¿?!.,¡…\p{M}]/gu, '').replace(/\s+/gu, ' ').trim();
 }
 
+export function normalizeSourceText(text, source) {
+  let out = text.replace(/\s+/gu, ' ').trim();
+  if (!out) return '';
+  out = out.replace(/^([¿¡]?)(\p{L})/u, (_, p, ch) => p + ch.toUpperCase());
+  const hasEndPunct = /[.!?:;…]$/u.test(out);
+  const words = out.split(/\s+/u);
+  const questionStart = source === 'es' ? SPANISH_QUESTION_START : ENGLISH_QUESTION_START;
+  if (!hasEndPunct && words.length >= 2 && questionStart.test(out) && !DANGLING_QUESTION_TAIL.test(out)) {
+    out = out.replace(/[,—–-]+$/u, '') + '?';
+  }
+  if (source === 'es' && out.endsWith('?')) {
+    if (!out.includes('¿')) out = '¿' + out;
+    out = out
+      .replace(/^¿Donde\b/u, '¿Dónde')
+      .replace(/^¿Cuanto(s|as)?\b/u, '¿Cuánto$1')
+      .replace(/^¿Cuando\b/u, '¿Cuándo')
+      .replace(/^¿Como\b/u, '¿Cómo')
+      .replace(/^¿Cual(es)?\b/u, '¿Cuál$1')
+      .replace(/^¿Quien(es)?\b/u, '¿Quién$1');
+  }
+  return out;
+}
+
 function retailOverride(text, source, target) {
   const phrase = normalizePhrase(text);
   if (source === 'es' && target === 'en') {
+    if (phrase === 'si') return 'Yes.';
+    if (phrase === 'no') return 'No.';
+    if (phrase === 'gracias') return 'Thank you.';
+    if (phrase === 'muchas gracias') return 'Thank you very much.';
+    if (phrase === 'por favor') return 'Please.';
+    if (phrase === 'disculpe' || phrase === 'disculpa' || phrase === 'perdon') return 'Excuse me.';
+    if (phrase === 'un momento' || phrase === 'un momento por favor') return 'One moment, please.';
     if (phrase === 'entiendes') return 'Do you understand?';
     if (phrase === 'me entiendes') return 'Do you understand me?';
     if (phrase === 'de nada') return "You're welcome.";
+    if (phrase === 'no hablo ingles') return "I don't speak English.";
+    if (phrase === 'habla espanol' || phrase === 'hablas espanol') return 'Do you speak Spanish?';
+    if (/^donde (?:esta|queda) el bano$/u.test(phrase)) return 'Where is the bathroom?';
+    if (/^donde (?:estan|quedan) los banos$/u.test(phrase)) return 'Where are the bathrooms?';
     if (/^donde (?:esta|queda) el probador$/u.test(phrase)) return 'Where is the fitting room?';
     if (/^donde (?:estan|quedan) los probadores$/u.test(phrase)) return 'Where are the fitting rooms?';
+    if (phrase === 'cuanto cuesta' || phrase === 'cuanto es' || phrase === 'cuanto sale') return 'How much is it?';
+    if (phrase === 'cuanto cuesta esto') return 'How much does this cost?';
+    if (phrase === 'la cuenta por favor') return 'The check, please.';
   } else if (source === 'en' && target === 'es') {
-    if (phrase === 'yes') return 'Sí.';
+    if (phrase === 'yes' || phrase === 'yeah') return 'Sí.';
     if (phrase === 'no') return 'No.';
+    if (phrase === 'please') return 'Por favor.';
+    if (phrase === 'excuse me') return 'Disculpe.';
+    if (phrase === 'sorry' || phrase === 'im sorry' || phrase === "i'm sorry") return 'Perdón.';
+    if (phrase === 'one moment' || phrase === 'one moment please' || phrase === 'just a moment') return 'Un momento, por favor.';
     if (phrase === 'thank you' || phrase === 'thanks') return 'Gracias.';
     if (phrase === 'thank you very much' || phrase === 'thanks a lot') return 'Muchas gracias.';
     if (phrase === "you're welcome" || phrase === 'you are welcome') return 'De nada.';
     if (phrase === 'do you understand') return '¿Entiendes?';
     if (phrase === 'do you understand me') return '¿Me entiendes?';
+    if (phrase === 'do you speak spanish') return '¿Habla español?';
+    if (phrase === 'do you speak english') return '¿Habla inglés?';
+    if (phrase === "i don't speak spanish" || phrase === 'i do not speak spanish') return 'No hablo español.';
+    if (phrase === 'where is the bathroom' || phrase === 'where is the restroom') return '¿Dónde está el baño?';
+    if (phrase === 'where is the fitting room') return '¿Dónde está el probador?';
+    if (phrase === 'where are the fitting rooms') return '¿Dónde están los probadores?';
+    if (phrase === 'how much is it' || phrase === 'how much is this') return '¿Cuánto cuesta esto?';
     if (phrase === 'intended') return 'intencionado';
   }
   return undefined;
@@ -99,9 +153,13 @@ function cleanTranslation(translated, sourceText, source, target) {
     } else if (/\bprobador\b/iu.test(sourceText)) {
       out = out.replace(/\btester\b/giu, m => m[0] === 'T' ? 'Fitting room' : 'fitting room');
     }
+    if (/\btalla\s+mediana\b/iu.test(sourceText)) {
+      out = out.replace(/\baverage\s+size\b/giu, m => m[0] === 'A' ? 'Medium size' : 'medium size');
+    }
   } else if (target === 'es') {
     if (out.startsWith('¿') && !out.includes('?')) out = out.slice(1).trim();
     if (out.startsWith('¡') && !out.includes('!')) out = out.slice(1).trim();
+    if (out.endsWith('?') && !out.includes('¿')) out = '¿' + out;
   }
   // Collapse accidental duplicate short sentences (e.g. "Gracias. Gracias.") when source does not repeat.
   const dup = out.match(/^([^.!?]{1,40}[.!?])\s+\1$/iu);
@@ -158,10 +216,12 @@ async function runBergamot(getEngine, clearEngine, text, source, target, signal)
 }
 
 export async function translateLive(text, source, target, signal) {
-  const override = retailOverride(text, source, target);
+  const prepared = normalizeSourceText(text, source);
+  if (!prepared) return undefined;
+  const override = retailOverride(prepared, source, target);
   if (override) return override;
 
-  const cacheKey = `${source}:${target}:${text}`;
+  const cacheKey = `${source}:${target}:${prepared}`;
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
@@ -174,9 +234,9 @@ export async function translateLive(text, source, target, signal) {
     const raw = await runBergamot(
       useLegacy ? getLegacyTranslator : getTranslator,
       useLegacy ? () => { legacyTranslator = undefined; } : () => { translator = undefined; },
-      text, source, target, signal,
+      prepared, source, target, signal,
     );
-    const cleaned = cleanTranslation(raw, text, source, target);
+    const cleaned = cleanTranslation(raw, prepared, source, target);
     cacheSet(cacheKey, cleaned);
     return cleaned;
   } catch (error) {
@@ -187,18 +247,20 @@ export async function translateLive(text, source, target, signal) {
 }
 
 export async function translateTurn(text, source, target, signal) {
-  const override = retailOverride(text, source, target);
+  const prepared = normalizeSourceText(text, source);
+  if (!prepared) return '';
+  const override = retailOverride(prepared, source, target);
   if (override) return override;
 
-  const cacheKey = `${source}:${target}:${text}`;
+  const cacheKey = `${source}:${target}:${prepared}`;
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
-  const legacyOpus = () => runEngine('translate', { text, source, target });
+  const legacyOpus = () => runEngine('translate', { text: prepared, source, target });
   const tryLegacyBergamot = () => runBergamot(
     getLegacyTranslator,
     () => { legacyTranslator = undefined; },
-    text, source, target, signal,
+    prepared, source, target, signal,
   );
 
   let raw;
@@ -215,7 +277,7 @@ export async function translateTurn(text, source, target, signal) {
       raw = await runBergamot(
         getTranslator,
         () => { translator = undefined; },
-        text, source, target, signal,
+        prepared, source, target, signal,
       );
     } catch (error) {
       if (signal.aborted) throw error;
@@ -229,7 +291,7 @@ export async function translateTurn(text, source, target, signal) {
     }
   }
 
-  const cleaned = cleanTranslation(raw, text, source, target);
+  const cleaned = cleanTranslation(raw, prepared, source, target);
   cacheSet(cacheKey, cleaned);
   return cleaned;
 }

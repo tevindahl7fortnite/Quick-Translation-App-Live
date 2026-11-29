@@ -1,5 +1,5 @@
 import { dataCacheName, modelRevisions, runtime } from './assets.js';
-import { synthesizeNatural } from './natural-voice.js';
+import { synthesizeNatural, warmNaturalVoiceModel } from './natural-voice.js';
 import { shortenEncoder } from './whisper-encoder.js';
 
 const modelOptions = { device: 'wasm', dtype: 'q8' };
@@ -8,12 +8,12 @@ const encoderUrl = 'https://huggingface.co/' + speechModel + '/resolve/'
   + modelRevisions[speechModel] + '/onnx/encoder_model_quantized.onnx';
 const languageIds = { en: 50259, es: 50262 };
 const noSpeechId = 50362; // Whisper's <|nocaptions|> token.
-const timestampStartId = 50364;
 const nonSpeechCue = /(?:\[([^\[\]]+)\]|\(([^()]+)\))/gu;
-const noiseWords = /^(?:(?:background|instrumental) )?(?:silence|noise|music|laughter|laughing|applause|cheering|coughing|cough|sighing|breathing|inaudible|unintelligible|blank audio|música|ruido|risa|risas|aplausos|silencio|ininteligible|inaudible)$/iu;
-const boilerplateHallucination = /^(?:thanks? (?:you )?for watching[.!]?|please subscribe[.!]?|subscribe[.!]?|subtítulos (?:realizados )?por\b.*|amara\.org.*|gracias por ver(?: el video)?[.!]?)$/iu;
-const spanishMarkers = /[¿¡ñáéíóúü]|\b(?:talla|gracias|quiero|puedo|puede|tiene|tienen|por|para|una|usted|hola|entiend(?:o|e|es|en|a|as)|tienda|probador(?:es)?|cuanto|cuesta|precio|recibo|devolver|cambiar|grande|pequen[oa]|mediana|bolsa|efectivo|tarjeta|dolares|disculpe|perdon|ayuda|ayudar|favor|nada|buenos|buenas|claro|esto|donde|esta|quince|cincuenta|si|llevo|descuento)\b/iu;
-const englishMarkers = /\b(?:the|you|your|this|that|have|where|what|how|much|please|would|could|can|receipt|return|exchange|refund|size|small|medium|large|larger|smaller|fitting|room|rooms|paid|pay|dollars|cents|cash|card|credit|bag|total|help|thank|thanks|sorry|excuse|welcome|fifteen|fifty|understand|days|intended|yes)\b/iu;
+const noiseWords = /^(?:(?:background|instrumental|upbeat|soft|loud) )?(?:silence|noise|music|singing|laughter|laughing|applause|cheering|coughing|cough|sighing|breathing|static|wind|inaudible|unintelligible|blank audio|música|ruido|risa|risas|aplausos|silencio|tos|suspiro|ininteligible|inaudible)$/iu;
+const boilerplateHallucination = /^(?:thanks? (?:you )?for watching[.!]?|thank you very much for watching[.!]?|(?:please )?(?:like and )?subscribe[.!]?|subt[íi]tulos (?:realizados |creados )?por\b.*|amara\.org.*|gracias por ver(?: el video)?[.!]?|¡?suscr[íi]bete!?|captioned by\b.*|transcribed by\b.*)$/iu;
+const trailingWatermark = /\s*(?:subt[íi]tulos (?:realizados |creados )?por\b.*|gracias por ver el video[.!]?|thanks for watching[.!]?)$/iu;
+const spanishMarkers = /[¿¡ñáéíóúü]|\b(?:talla|gracias|quiero|quisiera|puedo|puede|puedes|tiene|tienen|por|para|una|uno|unos|unas|usted|ustedes|hola|entiend(?:o|e|es|en|a|as)|tienda|probador(?:es)?|cuanto|cuánto|cuesta|cuestan|vale|precio|recibo|devolver|cambiar|cambio|grande|pequen[oa]|pequeñ[oa]|mediana|mediano|chica|chico|bolsa|efectivo|tarjeta|dolar(?:es)?|peso(?:s)?|disculpe|disculpa|perdon|perdón|ayuda|ayudar|favor|nada|buenos|buenas|claro|esto|esta|este|eso|donde|dónde|cuando|cuándo|como|cómo|quien|quién|cual|cuál|quince|cincuenta|veinte|treinta|cuarenta|cien|llevo|descuento|baño|bano|agua|cuenta|mesa|comida|menú|menu|salida|entrada|derecha|izquierda|calle|hotel|aeropuerto|boleto|maleta|llave|hora|hoy|mañana|ayer|dinero|número|numero|teléfono|telefono|necesito|busco|habla|hablas|español|espanol|inglés|ingles|momento|espera|aquí|aqui|allí|alli|más|mas|menos|muy|todo|todos|bien|mal|sí)\b/iu;
+const englishMarkers = /\b(?:the|you|your|yours|this|that|these|those|have|has|had|where|what|when|which|who|how|much|many|please|would|could|should|can|will|need|want|looking|like|receipt|return|exchange|refund|size|small|medium|large|larger|smaller|fitting|room|rooms|bathroom|restroom|water|table|check|menu|bill|paid|pay|dollars|cents|cash|card|credit|debit|bag|total|price|cost|change|money|help|thank|thanks|sorry|excuse|welcome|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|hundred|understand|speak|english|spanish|days|intended|today|tomorrow|yesterday|street|hotel|airport|ticket|phone|number|moment|wait|here|there|good|morning|afternoon|evening|night|hello|yes)\b/iu;
 const translations = new Map();
 let library;
 let recognition;
@@ -183,14 +183,36 @@ function probAt(data, offset, len, targetIdx) {
   return Math.exp(targetVal - peak) / total;
 }
 
-function fastArgmaxLogProb(data, offset, len, isFirst, rt) {
+function applyRepeatPenalty(data, offset, history) {
+  const h = history.length;
+  if (h < 5) return;
+  const last1 = history[h - 1];
+  const last2 = history[h - 2];
+  const last3 = history[h - 3];
+  const counts = new Map();
+  for (let i = 0; i <= h - 3; i++) {
+    if (history[i] === last2 && history[i + 1] === last1) {
+      const nextTok = history[i + 2];
+      counts.set(nextTok, (counts.get(nextTok) ?? 0) + 1);
+      if (i >= 1 && history[i - 1] === last3) {
+        data[offset + nextTok] -= 3.2;
+      }
+    }
+  }
+  for (const [tok, count] of counts) {
+    if (count >= 2) data[offset + tok] -= 3.6;
+  }
+}
+
+function fastArgmaxLogProb(data, offset, len, isFirst, rt, history) {
   const suppress = rt.suppressTokens;
   for (let i = 0; i < suppress.length; i++) data[offset + suppress[i]] = -Infinity;
   if (isFirst) {
     const begin = rt.beginSuppressTokens;
     for (let i = 0; i < begin.length; i++) data[offset + begin[i]] = -Infinity;
   }
-  for (let i = timestampStartId; i < len; i++) data[offset + i] = -Infinity;
+  for (let i = rt.eosId + 1; i < len; i++) data[offset + i] = -Infinity;
+  if (history?.length >= 5) applyRepeatPenalty(data, offset, history);
 
   let bestIdx = 0;
   let bestVal = data[offset];
@@ -258,9 +280,13 @@ function hasTokenLoop(generated) {
 
 function cleanTranscript(text) {
   if (/[♪♫]/u.test(text) || /^\s*(?:\[[^\[\]]+\]|\([^()]+\))\s*[.!?]?\s*$/u.test(text)) return '';
-  const words = text.replace(nonSpeechCue, (cue, square, round) =>
-    noiseWords.test((square ?? round).replaceAll('_', ' ').trim()) ? ' ' : cue,
-  ).replace(/\s+/gu, ' ').trim();
+  const words = text
+    .replace(nonSpeechCue, (cue, square, round) =>
+      noiseWords.test((square ?? round).replaceAll('_', ' ').trim()) ? ' ' : cue,
+    )
+    .replace(trailingWatermark, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
   if (/^(?:[uú]h+|um+|m+h*m+|ah+|eh+)[.!?…]*$/iu.test(words)) return '';
   if (boilerplateHallucination.test(words)) return '';
   return /[\p{L}\p{N}]/u.test(words) ? words : '';
@@ -282,7 +308,13 @@ function correctSpanish(text) {
     .replace(/\bmentiendes\b/giu, word => preserveCase(word, 'me entiendes'))
     .replace(/\bintiendes\b/giu, word => preserveCase(word, 'entiendes'))
     .replace(/\bprovador(es)?\b/giu, (word, plural = '') => preserveCase(word, 'probador' + plural))
-    .replace(/\bresibo\b/giu, word => preserveCase(word, 'recibo'));
+    .replace(/\bresibo(s)?\b/giu, (word, plural = '') => preserveCase(word, 'recibo' + plural))
+    .replace(/\bdevolber\b/giu, word => preserveCase(word, 'devolver'))
+    .replace(/\bc(?:anbi|amvi)ar\b/giu, word => preserveCase(word, 'cambiar'))
+    .replace(/\btargeta(s)?\b/giu, (word, plural = '') => preserveCase(word, 'tarjeta' + plural))
+    .replace(/\befetivo\b/giu, word => preserveCase(word, 'efectivo'))
+    .replace(/\bdesquento(s)?\b/giu, (word, plural = '') => preserveCase(word, 'descuento' + plural))
+    .replace(/\b(el|los|un|al)\s+bano(s)?\b/giu, (_, art, plural = '') => `${art} baño${plural}`);
 }
 
 function hasRepeatedPhrase(text, shortClip) {
@@ -302,13 +334,32 @@ function languageEvidence(text, language) {
   return englishMarkers.test(text) ? .26 : 0;
 }
 
-export async function recognize(samples, { isStale, onText, sourceLanguage } = {}) {
+export async function recognize(
+  samples,
+  { isStale, onText, sourceLanguage, draftTokens, draftLanguage, isFinalCandidate } = {},
+) {
   const [lib, speech] = await Promise.all([transformers(), warmRecognition()]);
-  const initialPadding = isStale ? 12000 : (samples.length <= 32000 ? 32000 : 48000);
-  return recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib, speech, initialPadding, true);
+  const initialPadding = (isStale && !isFinalCandidate)
+    ? (samples.length < 19200 ? Math.max(6400, 24000 - samples.length) : 6400)
+    : (samples.length <= 28000 ? Math.max(16000, 32000 - samples.length) : 11200);
+  return recognizeAudio(
+    samples,
+    { isStale, onText, sourceLanguage, draftTokens, draftLanguage, isFinalCandidate },
+    lib,
+    speech,
+    initialPadding,
+    true,
+  );
 }
 
-async function recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib, speech, padding, isInitial) {
+async function recognizeAudio(
+  samples,
+  { isStale, onText, sourceLanguage, draftTokens, draftLanguage, isFinalCandidate },
+  lib,
+  speech,
+  padding,
+  isInitial,
+) {
   const { Tensor } = lib;
   const rt = speech._fast;
   if (isStale?.()) return;
@@ -317,33 +368,51 @@ async function recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib,
     ? Math.min(480000, Math.ceil((samples.length + padding) / 320) * 320)
     : 480000;
   const { input_features } = await speech.processor.feature_extractor(samples, { max_length: maxLength });
-  if (isStale?.()) return;
+  if (isStale?.()) {
+    input_features.ort_tensor?.dispose?.();
+    return;
+  }
 
-  const encoded = await rt.encSession.run(
-    { input_features: input_features.ort_tensor }, ['last_hidden_state'],
-  );
+  let encoded;
+  try {
+    encoded = await rt.encSession.run(
+      { input_features: input_features.ort_tensor }, ['last_hidden_state'],
+    );
+  } finally {
+    input_features.ort_tensor?.dispose?.();
+  }
   const encHidden = encoded.last_hidden_state;
   let prefillOut;
   let retryPadding = 0;
+  const safeDraft = Array.isArray(draftTokens) && draftTokens.length
+    ? draftTokens.slice(0, 56)
+    : undefined;
+
   try {
     if (isStale?.()) return;
 
-    const maxTokens = isStale
-      ? Math.min(48, Math.max(18, Math.ceil((samples.length / 16000) * 10) + 8))
+    const maxTokens = (isStale && !isFinalCandidate)
+      ? Math.min(56, Math.max(18, Math.ceil((samples.length / 16000) * 11) + 8))
       : Math.min(128, Math.max(24, Math.ceil((samples.length / 16000) * 14) + 12));
     const shortReplyClip = samples.length <= 32000;
 
-    // Fast path when spoken language is fixed: single prefill for [SOT, lang, transcribe, notimestamps].
+    // Fast path when spoken language is fixed or locked: single prefill with optional self-speculative draft tokens.
     if (sourceLanguage) {
-      const promptIds = new Tensor('int64', BigInt64Array.of(
-        BigInt(rt.sotId), BigInt(languageIds[sourceLanguage]), BigInt(rt.transcribeId), BigInt(rt.noTimestampsId),
-      ), [1, 4]).ort_tensor;
-      prefillOut = await rt.decSession.run({
-        input_ids: promptIds,
-        encoder_hidden_states: encHidden,
-        ...rt.emptyPastInputs,
-        use_cache_branch: rt.useCacheFalse,
-      }, rt.prefillOutNames);
+      const draft = (!draftLanguage || draftLanguage === sourceLanguage) ? safeDraft : undefined;
+      const prompt = draft?.length
+        ? [rt.sotId, languageIds[sourceLanguage], rt.transcribeId, rt.noTimestampsId, ...draft]
+        : [rt.sotId, languageIds[sourceLanguage], rt.transcribeId, rt.noTimestampsId];
+      const promptTensor = new Tensor('int64', BigInt64Array.from(prompt, BigInt), [1, prompt.length]).ort_tensor;
+      try {
+        prefillOut = await rt.decSession.run({
+          input_ids: promptTensor,
+          encoder_hidden_states: encHidden,
+          ...rt.emptyPastInputs,
+          use_cache_branch: rt.useCacheFalse,
+        }, rt.prefillOutNames);
+      } finally {
+        promptTensor.dispose?.();
+      }
       if (isStale?.()) return;
 
       const noSpeech = probAt(prefillOut.logits.data, 0, rt.vocabSize, noSpeechId);
@@ -353,9 +422,45 @@ async function recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib,
         if (canRetryShort) retryPadding = 128000;
         else return undefined;
       } else {
+        let seedTokens = [];
+        let seedLogProbs = [];
+        let firstOffset = 3 * rt.vocabSize;
+        let finishedEarly = false;
+
+        if (draft?.length) {
+          const verified = verifySpeculativeBatch(
+            prefillOut.logits.data, 3, draft, maxTokens, rt,
+          );
+          seedTokens = verified.tokens;
+          seedLogProbs = verified.logProbs;
+          finishedEarly = verified.finished;
+          if (!verified.allMatched && !finishedEarly) {
+            disposePrefill(prefillOut, rt);
+            prefillOut = undefined;
+            const resyncPrompt = [
+              rt.sotId, languageIds[sourceLanguage], rt.transcribeId, rt.noTimestampsId, ...seedTokens,
+            ];
+            const resyncTensor = new Tensor(
+              'int64', BigInt64Array.from(resyncPrompt, BigInt), [1, resyncPrompt.length],
+            ).ort_tensor;
+            try {
+              prefillOut = await rt.decSession.run({
+                input_ids: resyncTensor,
+                encoder_hidden_states: encHidden,
+                ...rt.emptyPastInputs,
+                use_cache_branch: rt.useCacheFalse,
+              }, rt.prefillOutNames);
+            } finally {
+              resyncTensor.dispose?.();
+            }
+            if (isStale?.()) return;
+          }
+          firstOffset = (3 + seedTokens.length) * rt.vocabSize;
+        }
+
         const selected = await decodeContinuation(
-          encHidden, prefillOut, prefillOut, 3 * rt.vocabSize, sourceLanguage,
-          maxTokens, shortReply, noSpeech, onText, false,
+          encHidden, prefillOut, prefillOut, firstOffset, sourceLanguage,
+          maxTokens, shortReply, noSpeech, onText, false, seedTokens, seedLogProbs, finishedEarly,
         );
         if (isStale?.()) return;
         const outcome = finalizeSelection(selected, undefined, Infinity, noSpeech, shortReply, false, canRetryShort, Infinity);
@@ -390,7 +495,7 @@ async function recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib,
       const shortReply = shortReplyClip && noSpeech < .55;
       const canRetryShort = shortEncoder && !isStale && shortReply && isInitial;
 
-      if (supportedLanguage < (shortReply ? .06 : .12) || noSpeech > .95) {
+      if (supportedLanguage < (shortReply ? .05 : .10) || noSpeech > .95) {
         if (canRetryShort) retryPadding = 128000;
         else return undefined;
       } else {
@@ -401,9 +506,10 @@ async function recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib,
         const brief = samples.length <= 24000;
         const clearlyAmbiguous = !isStale && (margin < 1.65 || weakShortReply);
 
+        const primaryDraft = (!draftLanguage || draftLanguage === language) ? safeDraft : undefined;
         const primary = await decodeFromSot(
           encHidden, prefillOut, language, maxTokens, shortReply, noSpeech,
-          !clearlyAmbiguous ? onText : undefined,
+          !clearlyAmbiguous ? onText : undefined, primaryDraft,
         );
         if (isStale?.()) return;
 
@@ -426,7 +532,7 @@ async function recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib,
         if (needsAlternative) {
           const altMaxTokens = brief ? Math.min(maxTokens, 18) : maxTokens;
           const alternative = await decodeFromSot(
-            encHidden, prefillOut, otherLanguage, altMaxTokens, shortReply, noSpeech, undefined,
+            encHidden, prefillOut, otherLanguage, altMaxTokens, shortReply, noSpeech, undefined, undefined,
           );
           if (isStale?.()) return;
           const rank = ({ text, language: lang, confidence, repeated }, penalty = 0) => {
@@ -466,6 +572,29 @@ async function recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib,
     return recognizeAudio(samples, { sourceLanguage }, lib, speech, retryPadding, false);
   }
 
+  function verifySpeculativeBatch(logitsData, basePos, draft, maxTokens, rt) {
+    const tokens = [];
+    const logProbs = [];
+    const limit = Math.min(draft.length, maxTokens);
+    for (let i = 0; i < limit; i++) {
+      const { token, logProb } = fastArgmaxLogProb(
+        logitsData, (basePos + i) * rt.vocabSize, rt.vocabSize, i === 0, rt, tokens,
+      );
+      if (token === rt.eosId) {
+        return { tokens, logProbs, allMatched: false, finished: true };
+      }
+      tokens.push(token);
+      logProbs.push(logProb);
+      if (hasTokenLoop(tokens) || tokens.length >= maxTokens) {
+        return { tokens, logProbs, allMatched: false, finished: true };
+      }
+      if (token !== draft[i]) {
+        return { tokens, logProbs, allMatched: false, finished: false };
+      }
+    }
+    return { tokens, logProbs, allMatched: true, finished: tokens.length >= maxTokens };
+  }
+
   function finalizeSelection(selected, runnerUp, rankGap, noSpeech, shortReply, weakShortReply, canRetryShort, margin) {
     const garbled = /^([b-hj-z])(?:[.,]?\s+\1)*[.,]?$/iu.test(selected.text);
     if (canRetryShort && (!selected.text || selected.repeated || garbled)) {
@@ -479,12 +608,12 @@ async function recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib,
       || (noSpeech > .72 && selected.confidence < .42)) return;
 
     const phrase = normalized(selected.text);
-    const languageFromWords = /^(?:yes|thanks|thank you|you're welcome|hello|good morning|good afternoon|good evening|goodbye|excuse me|sorry|please)$/u.test(phrase) ? 'en'
-      : /^(?:sí|gracias|muchas gracias|de nada|por favor|perdón|disculpe|hola|buenos días|buenas tardes|buenas noches|adiós|claro|(?:me )?(?:entiendes|intiendes)|mentiendes|entiendo)$/u.test(phrase) ? 'es'
+    const languageFromWords = /^(?:yes|yeah|yep|nope|okay|ok|thanks|thank you|thank you very much|you're welcome|hello|hi|good morning|good afternoon|good evening|goodbye|bye|excuse me|sorry|please|one moment|just a moment)$/u.test(phrase) ? 'en'
+      : /^(?:sí|gracias|muchas gracias|de nada|por favor|perdón|disculpe|disculpa|hola|buenos días|buenas tardes|buenas noches|adiós|hasta luego|claro|cómo no|un momento|(?:me )?(?:entiendes|intiendes)|mentiendes|entiendo|mande)$/u.test(phrase) ? 'es'
       : selected.language;
     const detected = sourceLanguage ?? languageFromWords;
     const text = detected === 'es' ? correctSpanish(selected.text) : selected.text;
-    const knownWord = languageEvidence(text, detected) > 0 || /^(?:yes|sí|no|thanks|thank you)$/u.test(phrase);
+    const knownWord = languageEvidence(text, detected) > 0 || /^(?:yes|yeah|sí|no|ok|okay|thanks|thank you)$/u.test(phrase);
     const differentReading = runnerUp?.text && !runnerUp.repeated
       && normalized(runnerUp.text) !== phrase && runnerUp.language !== detected;
     const brief = samples.length <= 24000;
@@ -505,16 +634,15 @@ async function recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib,
       language: detected,
       confidence: selected.confidence,
       margin,
-      confident: !selected.repeated && selected.confidence >= .72 && (Boolean(sourceLanguage) || margin >= 2.4) && knownWord,
+      tokens: selected.tokens,
+      confident: !selected.repeated && selected.confidence >= .70 && (Boolean(sourceLanguage) || margin >= 2.2) && knownWord,
     };
   }
 
-  async function decodeFromSot(encHidden, sotOut, language, maxTokens, shortReply, noSpeech, publish) {
-    const promptIds = new Tensor('int64', BigInt64Array.of(
-      BigInt(languageIds[language]), BigInt(rt.transcribeId), BigInt(rt.noTimestampsId),
-    ), [1, 3]).ort_tensor;
+  async function runFromSotCache(encHidden, sotOut, prompt) {
+    const promptTensor = new Tensor('int64', BigInt64Array.from(prompt, BigInt), [1, prompt.length]).ort_tensor;
     const feeds = {
-      input_ids: promptIds,
+      input_ids: promptTensor,
       encoder_hidden_states: encHidden,
       use_cache_branch: rt.useCacheTrue,
     };
@@ -524,71 +652,118 @@ async function recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib,
       feeds[rt.encKeyNames[i]] = sotOut[rt.outEncKeyNames[i]];
       feeds[rt.encValNames[i]] = sotOut[rt.outEncValNames[i]];
     }
-    const stepOut = await rt.decSession.run(feeds, rt.decOutNames);
+    try {
+      return await rt.decSession.run(feeds, rt.decOutNames);
+    } finally {
+      promptTensor.dispose?.();
+    }
+  }
+
+  async function decodeFromSot(encHidden, sotOut, language, maxTokens, shortReply, noSpeech, publish, draft) {
+    const basePrompt = [languageIds[language], rt.transcribeId, rt.noTimestampsId];
+    let stepOut = await runFromSotCache(
+      encHidden, sotOut, draft?.length ? [...basePrompt, ...draft] : basePrompt,
+    );
+    let seedTokens = [];
+    let seedLogProbs = [];
+    let firstOffset = 2 * rt.vocabSize;
+    let finishedEarly = false;
+
+    if (draft?.length) {
+      if (isStale?.()) {
+        disposeDecStep(stepOut, rt);
+        return { text: '', language, confidence: 0, repeated: false, tokens: [] };
+      }
+      const verified = verifySpeculativeBatch(stepOut.logits.data, 2, draft, maxTokens, rt);
+      seedTokens = verified.tokens;
+      seedLogProbs = verified.logProbs;
+      finishedEarly = verified.finished;
+      if (!verified.allMatched && !finishedEarly) {
+        disposeDecStep(stepOut, rt);
+        stepOut = await runFromSotCache(encHidden, sotOut, [...basePrompt, ...seedTokens]);
+      }
+      firstOffset = (2 + seedTokens.length) * rt.vocabSize;
+    }
+
     return decodeContinuation(
-      encHidden, sotOut, stepOut, 2 * rt.vocabSize, language,
-      maxTokens, shortReply, noSpeech, publish, true,
+      encHidden, sotOut, stepOut, firstOffset, language,
+      maxTokens, shortReply, noSpeech, publish, true, seedTokens, seedLogProbs, finishedEarly,
     );
   }
 
   async function decodeContinuation(
     encHidden, encKvSource, initialOut, firstOffset, language,
     maxTokens, shortReply, noSpeech, publish, ownsInitialOut,
+    seedTokens = [], seedLogProbs = [], finishedEarly = false,
   ) {
     let stepOut = initialOut;
     let ownsStepOut = ownsInitialOut;
-    const generated = [];
-    const tokenLogProbs = [];
-    let loopSpan = 0;
+    const generated = [...seedTokens];
+    const tokenLogProbs = [...seedLogProbs];
+    let loopSpan = hasTokenLoop(generated);
     let lastPublished = '';
-    const canStream = Boolean(publish && noSpeech < (isStale ? .78 : .58));
+    const canStream = Boolean(publish && noSpeech < (isStale ? .80 : .62));
+
+    const emitPartial = () => {
+      if (!canStream || !generated.length) return;
+      const partial = cleanTranscript(speech.tokenizer.decode(generated, { skip_special_tokens: true }));
+      if (partial && partial !== lastPublished) {
+        lastPublished = partial;
+        publish({ text: language === 'es' ? correctSpanish(partial) : partial, language });
+      }
+    };
 
     try {
-      let { token, logProb } = fastArgmaxLogProb(stepOut.logits.data, firstOffset, rt.vocabSize, true, rt);
-      const nextIdBuf = new BigInt64Array(1);
+      emitPartial();
 
-      while (token !== rt.eosId && generated.length < maxTokens) {
-        if (isStale?.()) break;
-        generated.push(token);
-        tokenLogProbs.push(logProb);
+      if (!finishedEarly && !loopSpan && generated.length < maxTokens) {
+        let { token, logProb } = fastArgmaxLogProb(
+          stepOut.logits.data, firstOffset, rt.vocabSize, generated.length === 0, rt, generated,
+        );
+        const nextIdBuf = new BigInt64Array(1);
 
-        loopSpan = hasTokenLoop(generated);
-        if (loopSpan) break;
+        while (token !== rt.eosId && generated.length < maxTokens) {
+          if (isStale?.()) break;
+          generated.push(token);
+          tokenLogProbs.push(logProb);
 
-        if (canStream && (generated.length <= 4 || generated.length % 2 === 0)) {
-          const partial = cleanTranscript(speech.tokenizer.decode(generated, { skip_special_tokens: true }));
-          if (partial && partial !== lastPublished) {
-            lastPublished = partial;
-            publish({ text: language === 'es' ? correctSpanish(partial) : partial, language });
+          loopSpan = hasTokenLoop(generated);
+          if (loopSpan) break;
+
+          emitPartial();
+
+          const prevOut = stepOut;
+          const prevOwned = ownsStepOut;
+          nextIdBuf[0] = BigInt(token);
+          const stepInput = new Tensor('int64', nextIdBuf, [1, 1]).ort_tensor;
+          const nextFeed = {
+            input_ids: stepInput,
+            encoder_hidden_states: encHidden,
+            use_cache_branch: rt.useCacheTrue,
+          };
+          for (let i = 0; i < rt.numLayers; i++) {
+            nextFeed[rt.decKeyNames[i]] = prevOut[rt.outDecKeyNames[i]];
+            nextFeed[rt.decValNames[i]] = prevOut[rt.outDecValNames[i]];
+            nextFeed[rt.encKeyNames[i]] = encKvSource[rt.outEncKeyNames[i]];
+            nextFeed[rt.encValNames[i]] = encKvSource[rt.outEncValNames[i]];
           }
-        }
+          try {
+            stepOut = await rt.decSession.run(nextFeed, rt.decOutNames);
+          } finally {
+            stepInput.dispose?.();
+          }
+          ownsStepOut = true;
+          if (prevOwned) disposeDecStep(prevOut, rt);
 
-        const prevOut = stepOut;
-        const prevOwned = ownsStepOut;
-        nextIdBuf[0] = BigInt(token);
-        const nextFeed = {
-          input_ids: new Tensor('int64', nextIdBuf, [1, 1]).ort_tensor,
-          encoder_hidden_states: encHidden,
-          use_cache_branch: rt.useCacheTrue,
-        };
-        for (let i = 0; i < rt.numLayers; i++) {
-          nextFeed[rt.decKeyNames[i]] = prevOut[rt.outDecKeyNames[i]];
-          nextFeed[rt.decValNames[i]] = prevOut[rt.outDecValNames[i]];
-          nextFeed[rt.encKeyNames[i]] = encKvSource[rt.outEncKeyNames[i]];
-          nextFeed[rt.encValNames[i]] = encKvSource[rt.outEncValNames[i]];
+          ({ token, logProb } = fastArgmaxLogProb(stepOut.logits.data, 0, rt.vocabSize, false, rt, generated));
         }
-        stepOut = await rt.decSession.run(nextFeed, rt.decOutNames);
-        ownsStepOut = true;
-        if (prevOwned) disposeDecStep(prevOut, rt);
-
-        ({ token, logProb } = fastArgmaxLogProb(stepOut.logits.data, 0, rt.vocabSize, false, rt));
       }
     } finally {
       if (ownsStepOut) disposeDecStep(stepOut, rt);
     }
 
-    // If a short clip transcribed cleanly and then repeated the exact same phrase on trailing silence
-    // (including BPE leading-space difference between the first and subsequent copies), recover one clean copy.
+    // If an utterance transcribed cleanly and then looped on trailing silence/noise,
+    // recover the clean spoken prefix instead of discarding the turn.
     if (loopSpan && generated.length >= loopSpan * 3) {
       const unitStart = generated.length - loopSpan;
       const unitTokens = generated.slice(unitStart);
@@ -597,16 +772,27 @@ async function recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib,
       const prefixText = prefixTokens.length
         ? cleanTranscript(speech.tokenizer.decode(prefixTokens, { skip_special_tokens: true }))
         : '';
-      if (!prefixText || normalized(prefixText) === normalized(unitText)) {
-        const firstCopyLen = prefixTokens.length || loopSpan;
+      const wholeRepeat = !prefixText || normalized(prefixText) === normalized(unitText);
+      const cleanPrefix = wholeRepeat ? (prefixText || unitText) : prefixText;
+      const cleanLen = wholeRepeat ? (prefixTokens.length || loopSpan) : (prefixTokens.length + loopSpan);
+      const candidateTokens = wholeRepeat ? null : generated.slice(0, cleanLen);
+      const candidateText = candidateTokens
+        ? cleanTranscript(speech.tokenizer.decode(candidateTokens, { skip_special_tokens: true }))
+        : cleanPrefix;
+      if (candidateText) {
         let firstLogConf = 0;
-        for (let i = 0; i < firstCopyLen; i++) firstLogConf += tokenLogProbs[i];
-        const firstConf = Math.exp(firstLogConf / firstCopyLen);
-        const recovered = prefixText || unitText;
-        const recoveredWords = recovered.match(/\p{L}+/gu) ?? [];
-        const recoveredGarbled = /^([b-hj-z])(?:[.,]?\s+\1)*[.,]?$/iu.test(recovered);
-        if (recovered && !recoveredGarbled && recoveredWords.length >= 1 && recoveredWords.length <= 4 && firstConf >= .55) {
-          return { text: recovered, language, confidence: firstConf, repeated: false };
+        for (let i = 0; i < cleanLen; i++) firstLogConf += tokenLogProbs[i];
+        const firstConf = Math.exp(firstLogConf / cleanLen);
+        const recoveredWords = candidateText.match(/\p{L}+/gu) ?? [];
+        const recoveredGarbled = /^([b-hj-z])(?:[.,]?\s+\1)*[.,]?$/iu.test(candidateText);
+        if (!recoveredGarbled && recoveredWords.length >= 1 && recoveredWords.length <= 24 && firstConf >= .55) {
+          return {
+            text: candidateText,
+            language,
+            confidence: firstConf,
+            repeated: false,
+            tokens: generated.slice(0, cleanLen),
+          };
         }
       }
     }
@@ -619,6 +805,7 @@ async function recognizeAudio(samples, { isStale, onText, sourceLanguage }, lib,
       text,
       language,
       confidence: generated.length ? Math.exp(logConfidence / generated.length) : 0,
+      tokens: generated,
       repeated: Boolean(loopSpan) || hasRepeatedPhrase(text, shortReply) || generated.length >= maxTokens,
     };
   }
@@ -649,8 +836,11 @@ function phonemizer() {
   return synthesizer;
 }
 
-export async function warmPhonemizer() {
-  await phonemizer();
+export async function warmPhonemizer(language) {
+  const [, speech] = await Promise.all([phonemizer(), language ? warmRecognition() : Promise.resolve()]);
+  if (language && speech) {
+    await warmNaturalVoiceModel(language, { Session: speech.model.sessions.model.constructor }).catch(() => {});
+  }
 }
 
 export async function naturalVoice(text, language) {
