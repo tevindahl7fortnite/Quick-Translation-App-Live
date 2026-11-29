@@ -44,6 +44,7 @@ const REPAIR_EN = new RegExp(
   + '|,\\s+no\\s*,(?=\\s*(?:a|an|the|my|your|\\d|\\$|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|small|medium|large|extra|smaller|larger|bigger|exchange|return|refund|credit|cash|card|blue|red|black|white|green|yellow|pink|gray|grey|brown|i|we|where|can|could|do)\\b)'
   + '|,\\s+no(?=\\s+(?:a|an|the|small|medium|large|extra|smaller|larger|bigger|blue|red|black|white|green|yellow|pink|gray|grey|brown)\\b)'
   + '|,\\s+sorry\\s*,(?=\\s*(?:a|an|the|my|your|\\d|\\$|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|small|medium|large|extra|smaller|larger|bigger|exchange|return|refund|credit|cash|card|blue|red|black|white|green|yellow|pink|gray|grey|brown)\\b)'
+  + '|[\\s,]+sorry(?=[,\\s]+(?:a\\s+|an\\s+|the\\s+)?(?:\\d|\\$|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|small|medium|large|smaller|larger|bigger)\\b)'
   + ')(?:[\\s,;.:—–-]+|$)',
   'giu',
 );
@@ -236,6 +237,13 @@ export function applySelfCorrection(text, language = 'en') {
         language === 'es'
         && /^\s+digo\b/iu.test(hit[0])
         && /\b(?:yo|te|le|les|me|nos|como|que|si|cuando|siempre)$/iu.test(left.trim())
+      ) {
+        continue;
+      }
+      if (
+        language === 'en'
+        && /^[\s,]+sorry\b/iu.test(hit[0])
+        && /\b(?:i'm|im|am|so|very|really|feel|are|we're)$/iu.test(left.trim())
       ) {
         continue;
       }

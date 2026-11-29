@@ -10,7 +10,9 @@ const status = document.querySelector('#status');
 const instruction = document.querySelector('#instruction');
 const modePill = document.querySelector('#mode-pill');
 const langFlow = document.querySelector('#lang-flow');
+const langSegments = document.querySelector('#lang-segments');
 const languageSelect = document.querySelector('#spoken-language');
+const clearTurnsBtn = document.querySelector('#clear-turns');
 const review = document.querySelector('#turn-review');
 const reviewChoices = document.querySelector('#review-choices');
 const retryTurn = document.querySelector('#retry-turn');
@@ -29,6 +31,9 @@ const locales = { en: 'en-US', es: 'es-MX' };
 const FOLLOWUP_WINDOW_MS = 12000;
 const REPLY_CONTINUITY_MS = 25000;
 const ARENA_SAMPLES = 26 * 16000; // Reusable 26-second 16 kHz contiguous audio arena
+const NUMERIC_SENSITIVE = /\d|\b(?:thir|four|fif|six|seven|eigh|nine)teen\b|\b(?:twen|thir|for|fif|six|seven|eigh|nine)ty\b|\b(?:quince|cincuenta|sesenta|setenta)\b/iu;
+const NOVELTY_VOICE = /\b(?:albert|bad news|bahh|bells|boing|bubbles|cellos|deranged|good news|hysterical|jester|organ|superstar|trinoids|whisper|wobble|zarvox|eddy|flo|grandma|grandpa|reed|rocko|sandy|shelley)\b/i;
+const PREFERRED_VOICE = /\b(?:samantha|ava|allison|nicky|alex|siri|paulina|m[oó]nica|juan|angelica|carlos|jorge|marisol)\b/i;
 
 let current;
 let captionJob;
@@ -36,6 +41,25 @@ let sharedWarmPromise;
 let backgroundPreloadStarted = false;
 let activeReplay;
 let idleReplayContext;
+const bestSystemVoices = new Map();
+
+function refreshSystemVoiceCache() {
+  bestSystemVoices.clear();
+  const list = window.speechSynthesis?.getVoices?.() ?? [];
+  if (!list.length) return;
+  for (const lang of ['en', 'es']) {
+    const candidates = list.filter(v => v.localService && v.lang.toLowerCase().split(/[-_]/)[0] === lang);
+    const score = v => (/\b(?:enhanced|premium|natural)\b/i.test(v.name) ? 10 : 0)
+      + (PREFERRED_VOICE.test(v.name) ? 6 : 0)
+      + (v.lang === locales[lang] ? 4 : 0)
+      + Number(Boolean(v.default))
+      - (NOVELTY_VOICE.test(v.name) ? 25 : 0);
+    candidates.sort((a, b) => score(b) - score(a));
+    if (candidates[0] && score(candidates[0]) > -10) {
+      bestSystemVoices.set(lang, candidates[0]);
+    }
+  }
+}
 
 function resetAllEngines(error) {
   sharedWarmPromise = undefined;
@@ -609,11 +633,8 @@ async function speakNaturalPipelined(owner, isAlive, text, language) {
 }
 
 async function speak(owner, text, language, isAlive = () => current === owner) {
-  const nativeVoices = (window.speechSynthesis?.getVoices() ?? [])
-    .filter(voice => voice.localService && voice.lang.toLowerCase().split(/[-_]/)[0] === language);
-  const quality = voice => (/\b(?:enhanced|premium|natural)\b/i.test(voice.name) ? 8 : 0)
-    + (voice.lang === locales[language] ? 4 : 0) + Number(Boolean(voice.default));
-  const systemVoice = nativeVoices.sort((a, b) => quality(b) - quality(a))[0];
+  if (!bestSystemVoices.size) refreshSystemVoiceCache();
+  const systemVoice = bestSystemVoices.get(language);
 
   if (hasNaturalVoice(language)) {
     try {
@@ -738,10 +759,19 @@ function confirmTurn(session, choices) {
 async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFrame, activeJob } = {}) {
   session.processing = true;
   session.queuedLiveTranslate = undefined;
-  display('working', 'Finishing translation…', 'Pause while the app finishes this turn.');
+  let workingSpinnerTimer;
+  if (!session.warmReady) {
+    display('working', 'Loading the speech model…', 'Your words are recorded. The first load can take a moment.');
+  } else {
+    // Defer the yellow working spinner by 65 ms so instant promoted turns glide directly from recording -> speaking.
+    workingSpinnerTimer = setTimeout(() => {
+      if (current === session && session.processing && mic.dataset.phase !== 'speaking') {
+        display('working', 'Finishing translation…', 'Pause while the app finishes this turn.');
+      }
+    }, 65);
+  }
   try {
     if (!session.warmReady) {
-      display('working', 'Loading the speech model…', 'Your words are recorded. The first load can take a moment.');
       await session.warm;
       if (current !== session) return;
     }
@@ -758,13 +788,13 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
     const coversAllSpeech = Boolean(
       bestPreview?.text && bestPreview.coveredVoicedFrame >= lastVoicedFrame,
     );
-    const hasDigits = Boolean(bestPreview?.text && /\d/.test(bestPreview.text));
+    const hasNumbers = Boolean(bestPreview?.text && NUMERIC_SENSITIVE.test(bestPreview.text));
     const canPromotePreview = Boolean(
       coversAllSpeech
       && bestPreview.confident
       && (
-        (bestPreview.isFinalCandidate && (bestPreview.confidence >= 0.88 || (!hasDigits && bestPreview.confidence >= 0.74)))
-        || (!hasDigits && bestPreview.confidence >= 0.82 && bestPreview.sampleCount >= 14400)
+        (bestPreview.isFinalCandidate && (bestPreview.confidence >= 0.88 || (!hasNumbers && bestPreview.confidence >= 0.74)))
+        || (!hasNumbers && bestPreview.confidence >= 0.82 && bestPreview.sampleCount >= 14400)
       ),
     );
 
@@ -814,8 +844,8 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
     caption.hidden = false;
 
     const target = language === 'en' ? 'es' : 'en';
-    display('working', 'Translating to ' + names[target] + '…', 'The translation will appear below.');
     const translated = await translateTurn(text, language, target, session.abort.signal);
+    clearTimeout(workingSpinnerTimer);
     if (current !== session) return;
     if (!translated) {
       display('working', 'Try that again', 'Speak close to the phone and pause when you finish.');
@@ -846,6 +876,7 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
       ? 'Tap Start listening to try again.'
       : 'If the offline download is incomplete, reconnect and finish it.');
   } finally {
+    clearTimeout(workingSpinnerTimer);
     session.processing = false;
   }
 }
@@ -935,6 +966,8 @@ async function start() {
 }
 
 setupOffline();
+refreshSystemVoiceCache();
+window.speechSynthesis?.addEventListener?.('voiceschanged', refreshSystemVoiceCache);
 
 onOfflineStateChange(({ offlineReady, online }) => {
   if (modePill) {
@@ -952,9 +985,39 @@ onOfflineStateChange(({ offlineReady, online }) => {
   if (offlineReady) warmModelsWhenCached();
 });
 
+const SEG_ORDER = ['auto', 'es', 'en'];
+function applySpokenLanguageMode(mode) {
+  const idx = Math.max(0, SEG_ORDER.indexOf(mode));
+  const val = SEG_ORDER[idx];
+  languageSelect.value = val;
+  if (langSegments) {
+    langSegments.style.setProperty('--seg-index', String(idx));
+    for (const btn of langSegments.querySelectorAll('.seg-btn')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.langVal === val));
+    }
+  }
+  const fixed = val === 'auto' ? undefined : val;
+  setDirection(fixed);
+  if (current) {
+    current.sourceLanguage = fixed;
+    if (current.listening && !current.frameCount) listen(current);
+  }
+}
+
+langSegments?.addEventListener('click', event => {
+  const btn = event.target.closest('.seg-btn');
+  if (btn?.dataset.langVal) applySpokenLanguageMode(btn.dataset.langVal);
+});
+
 languageSelect.addEventListener('change', () => {
-  setDirection(languageSelect.value === 'auto' ? undefined : languageSelect.value);
-  if (current?.listening && !current.frameCount) listen(current);
+  applySpokenLanguageMode(languageSelect.value);
+});
+
+clearTurnsBtn?.addEventListener('click', () => {
+  stopActiveReplay();
+  turns.replaceChildren();
+  transcript.hidden = true;
+  if (current) current.lastTurn = undefined;
 });
 
 mic.addEventListener('click', () => {

@@ -48,14 +48,17 @@
       </div>
       <p id="status" role="status">Ready to listen</p>
       <p id="instruction">Tap Start listening. Speak one at a time, then pause for the translation.</p>
-      <label class="spoken-language" for="spoken-language">
-        <span>Spoken language</span>
-        <select id="spoken-language">
-          <option value="auto">Auto detect</option>
-          <option value="es" lang="es">Español</option>
-          <option value="en">English</option>
-        </select>
-      </label>
+      <div class="lang-segmented" id="lang-segments" role="group" aria-label="Spoken language" style="--seg-index: 0">
+        <div class="seg-thumb" aria-hidden="true"></div>
+        <button type="button" class="seg-btn" data-lang-val="auto" aria-pressed="true">Auto</button>
+        <button type="button" class="seg-btn" data-lang-val="es" lang="es" aria-pressed="false">Español</button>
+        <button type="button" class="seg-btn" data-lang-val="en" aria-pressed="false">English</button>
+      </div>
+      <select id="spoken-language" hidden aria-hidden="true" tabindex="-1">
+        <option value="auto">Auto detect</option>
+        <option value="es" lang="es">Español</option>
+        <option value="en">English</option>
+      </select>
       <button id="toggle" type="button">Start listening</button>
       <div id="turn-review" class="caption review" hidden>
         <div id="review-choices"></div>
@@ -73,7 +76,10 @@
       </div>
     </section>
     <section id="transcript" aria-labelledby="transcript-title" hidden>
-      <h2 id="transcript-title">Conversation transcript</h2>
+      <div class="transcript-header">
+        <h2 id="transcript-title">Conversation transcript</h2>
+        <button id="clear-turns" type="button" class="clear-btn">Clear</button>
+      </div>
       <ol id="turns"></ol>
     </section>
     <section class="offline" aria-label="Offline setup">

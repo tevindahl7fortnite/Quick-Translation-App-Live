@@ -320,9 +320,22 @@ export function createIncrementalMelExtractor(rawMelFilters) {
       cachedSafeFrames = 0;
     }
 
+    let peak = 0;
+    const peakStep = sampleLen > 8000 ? 2 : 1;
+    for (let i = 0; i < sampleLen; i += peakStep) {
+      const a = Math.abs(samples[i]);
+      if (a > peak) peak = a;
+    }
+    // Lift quiet across-the-counter speech (0.014 <= peak < 0.36) into Whisper's -9 dBFS training sweet spot
+    // in log-mel space without invalidating cached frames or amplifying near-zero room hiss.
+    const logGain = (peak >= 0.014 && peak < 0.36)
+      ? 2 * Math.log(Math.min(7.0, 0.36 / peak)) * INV_LN10
+      : 0;
+
     let globalMax = -Infinity;
     for (let f = 0; f < numFrames; f++) {
-      if (cachedFrameMax[f] > globalMax) globalMax = cachedFrameMax[f];
+      const fm = cachedFrameMax[f] > LOG10_FLOOR ? cachedFrameMax[f] + logGain : LOG10_FLOOR;
+      if (fm > globalMax) globalMax = fm;
     }
     const minClamp = globalMax - 8.0;
 
@@ -330,9 +343,18 @@ export function createIncrementalMelExtractor(rawMelFilters) {
     const features = new Float32Array(N_MELS * numFrames);
     for (let f = 0; f < numFrames; f++) {
       const colOffset = f * N_MELS;
-      for (let m = 0; m < N_MELS; m++) {
-        const v = cachedCols[colOffset + m];
-        features[m * numFrames + f] = ((v < minClamp ? minClamp : v) + 4.0) * 0.25;
+      const isSilentCol = cachedFrameMax[f] <= LOG10_FLOOR;
+      if (isSilentCol) {
+        const clampedSilence = ((LOG10_FLOOR < minClamp ? minClamp : LOG10_FLOOR) + 4.0) * 0.25;
+        for (let m = 0; m < N_MELS; m++) {
+          features[m * numFrames + f] = clampedSilence;
+        }
+      } else {
+        for (let m = 0; m < N_MELS; m++) {
+          const raw = cachedCols[colOffset + m];
+          const v = raw > LOG10_FLOOR ? raw + logGain : LOG10_FLOOR;
+          features[m * numFrames + f] = ((v < minClamp ? minClamp : v) + 4.0) * 0.25;
+        }
       }
     }
 
