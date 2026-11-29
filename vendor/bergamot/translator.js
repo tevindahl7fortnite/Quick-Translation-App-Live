@@ -79,6 +79,10 @@ export class CancelledError extends Error {}
         this.downloadTimeout = 'downloadTimeout' in this.options ? parseInt(this.options.downloadTimeout) : 60000;
 
         this.modelCacheName = this.options.modelCacheName || 'easy-translater-models-v1';
+        this.cachePromise = (this.modelCacheName && typeof globalThis.caches?.open === 'function')
+            ? globalThis.caches.open(this.modelCacheName).catch(() => null)
+            : null;
+        this.smallAssetCache = new Map();
 
         /**
          * registry of all available models and their urls
@@ -362,12 +366,19 @@ export class CancelledError extends Error {}
      * @returns {Promise<ArrayBuffer>}
      */
     async fetch(url, checksum, extra) {
-        if (this.modelCacheName && typeof globalThis.caches?.open === 'function') {
+        if (this.smallAssetCache.has(url)) {
+            return this.smallAssetCache.get(url).slice(0);
+        }
+        if (this.cachePromise) {
             try {
-                const cache = await globalThis.caches.open(this.modelCacheName);
-                const cached = await cache.match(url, {ignoreVary: true});
+                const cache = await this.cachePromise;
+                const cached = await cache?.match(url, {ignoreVary: true});
                 if (cached?.ok) {
-                    return await cached.arrayBuffer();
+                    const buf = await cached.arrayBuffer();
+                    if (buf.byteLength > 0 && buf.byteLength <= 2097152) {
+                        this.smallAssetCache.set(url, buf.slice(0));
+                    }
+                    return buf;
                 }
             } catch (err) {
                 console.debug('Direct model cache read skipped:', err);
@@ -409,11 +420,14 @@ export class CancelledError extends Error {}
 
             // Finish downloading (or crash due to timeout)
             const buffer = await response.arrayBuffer();
+            if (buffer.byteLength > 0 && buffer.byteLength <= 2097152) {
+                this.smallAssetCache.set(url, buffer.slice(0));
+            }
 
-            if (this.modelCacheName && typeof globalThis.caches?.open === 'function') {
+            if (this.cachePromise) {
                 const copy = buffer.slice(0);
-                globalThis.caches.open(this.modelCacheName)
-                    .then(cache => cache.put(url, new Response(copy, {
+                this.cachePromise
+                    .then(cache => cache?.put(url, new Response(copy, {
                         headers: {
                             'Content-Type': 'application/octet-stream',
                             'Content-Length': String(copy.byteLength),
@@ -933,6 +947,17 @@ export class LatencyOptimisedTranslator {
             this.notify();
         });
     }
+
+    /**
+     * Translates an array of texts in a single Marian C++ mini-batch call and
+     * single worker IPC round-trip.
+     * @param {{from: string, to: string, texts: string[], html?: boolean, qualityScores?: boolean}} request
+     * @param {{signal?: AbortSignal}} options
+     * @return {Promise<{request: object, targets: string[]}>}
+     */
+    translateBatch(request, options) {
+        return this.translate(request, options);
+    }
     
     notify() {
         queueMicrotask(async () => {
@@ -960,13 +985,20 @@ export class LatencyOptimisedTranslator {
                     const models = await this.backing.getModels(request);
                     await this.#ensureModels(worker, models, options);
 
-                    const {text, html, qualityScores} = request;
+                    const {text, texts, html, qualityScores} = request;
+                    const batchInputs = Array.isArray(texts)
+                        ? texts.map(t => ({text: t, html: !!html, qualityScores: !!qualityScores}))
+                        : [{text, html: !!html, qualityScores: !!qualityScores}];
                     const responses = await worker.exports.translate({
                         models: models.map(({from,to}) => ({from, to})),
-                        texts: [{text, html, qualityScores}]
+                        texts: batchInputs
                     });
 
-                    accept({request, ...responses[0]});
+                    if (Array.isArray(texts)) {
+                        accept({request, targets: responses.map(r => r.target.text)});
+                    } else {
+                        accept({request, ...responses[0]});
+                    }
                 } catch (e) {
                     reject(e);
                 }

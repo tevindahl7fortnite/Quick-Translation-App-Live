@@ -160,8 +160,17 @@ export function polishVoiceAudio(rawSamples, sampleRate = 22050) {
   return out;
 }
 
+let voiceCachePromise;
+function openVoiceCache() {
+  voiceCachePromise ??= caches.open(dataCacheName).catch(err => {
+    voiceCachePromise = undefined;
+    throw err;
+  });
+  return voiceCachePromise;
+}
+
 async function resolveCachedVoiceSpec(language, voiceId = defaultVoiceProfile) {
-  const cache = await caches.open(dataCacheName);
+  const cache = await openVoiceCache();
   const requestedProfile = voiceProfiles[voiceId] ?? voiceProfiles[defaultVoiceProfile];
   const candidates = [
     requestedProfile?.[language],

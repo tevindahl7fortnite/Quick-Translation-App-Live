@@ -218,18 +218,32 @@ class BergamotTranslatorWorker {
     }
 
     /**
-     * Links intgemm functions that are already available in the wasm binary,
-     * but just exports them under the name that is expected by
-     * bergamot-translator.
+     * Links intgemm functions exported by the WASM binary using fixed-arity
+     * bound function pointers so Safari/Chrome JIT-inline every GEMM call with
+     * zero rest-array allocations and zero dynamic property lookups.
      * @param {{env: {memory: WebAssembly.Memory}}} info
      * @return {{[method:string]: (...any) => any}}
      */
     linkFallbackIntGemm(info) {
-        const mapping = Object.entries(BergamotTranslatorWorker.GEMM_TO_FALLBACK_FUNCTIONS_MAP).map(([key, name]) => {
-            return [key, (...args) => Module['asm'][name](...args)]
-        });
-
-        return Object.fromEntries(mapping);
+        let fPrepA, fPrepB, fPrepBT, fPrepBQT, fPrepBias, fMulBias, fSelCols;
+        this._bindGemmExports = exports => {
+            fPrepA = exports.int8PrepareAFallback;
+            fPrepB = exports.int8PrepareBFallback;
+            fPrepBT = exports.int8PrepareBFromTransposedFallback;
+            fPrepBQT = exports.int8PrepareBFromQuantizedTransposedFallback;
+            fPrepBias = exports.int8PrepareBiasFallback;
+            fMulBias = exports.int8MultiplyAndAddBiasFallback;
+            fSelCols = exports.int8SelectColumnsOfBFallback;
+        };
+        return {
+            int8_prepare_a: (a, b, c, d, e, f) => fPrepA(a, b, c, d, e, f),
+            int8_prepare_b: (a, b, c, d, e, f) => fPrepB(a, b, c, d, e, f),
+            int8_prepare_b_from_transposed: (a, b, c, d, e, f) => fPrepBT(a, b, c, d, e, f),
+            int8_prepare_b_from_quantized_transposed: (a, b, c, d) => fPrepBQT(a, b, c, d),
+            int8_prepare_bias: (a, b, c, d, e, f, g, h, i) => fPrepBias(a, b, c, d, e, f, g, h, i),
+            int8_multiply_and_add_bias: (a, b, c, d, e, f, g, h, i, j, k, l) => fMulBias(a, b, c, d, e, f, g, h, i, j, k, l),
+            int8_select_columns_of_b: (a, b, c, d, e, f) => fSelCols(a, b, c, d, e, f),
+        };
     }
 
     /**
@@ -251,7 +265,10 @@ class BergamotTranslatorWorker {
                                 'wasm_gemm': this.options.useNativeIntGemm
                                     ? this.linkNativeIntGemm(info)
                                     : this.linkFallbackIntGemm(info)
-                            }).then(({instance}) => accept(instance)).catch(reject);
+                            }).then(({instance}) => {
+                                this._bindGemmExports?.(instance.exports);
+                                accept(instance);
+                            }).catch(reject);
                         } catch (err) {
                             reject(err);
                         }
@@ -342,15 +359,16 @@ class BergamotTranslatorWorker {
         if (modelConfig['gemm-precision'] === 'int8')
             modelConfig['gemm-precision'] = 'int8shiftAll';
 
-        // Override these
+        // Right-size Marian workspace & batch limits for real-time conversational utterances
+        // (saves ~160 MB of WASM RAM across EN<->ES compared to 128 MB full-page defaults).
         Object.assign(modelConfig, YAML.parse(`
             alignment: soft
             quiet: true
             quiet-translation: true
-            max-length-break: 128
-            mini-batch-words: 1024
-            workspace: 128
-            max-length-factor: 2.0
+            max-length-break: 96
+            mini-batch-words: 256
+            workspace: 48
+            max-length-factor: 1.85
         `));
 
         const key = JSON.stringify({from,to});

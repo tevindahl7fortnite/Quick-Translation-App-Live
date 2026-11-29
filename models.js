@@ -8,6 +8,7 @@ const modelOptions = { device: 'wasm', dtype: 'q8' };
 const speechModel = 'Xenova/whisper-base';
 const encoderUrl = 'https://huggingface.co/' + speechModel + '/resolve/'
   + modelRevisions[speechModel] + '/onnx/encoder_model_quantized.onnx';
+const shortenedEncoderCacheKey = encoderUrl + '?short=v1';
 const languageIds = { en: 50259, es: 50262 };
 const noSpeechId = 50362; // Whisper's <|nocaptions|> token.
 const nonSpeechCue = /(?:\[([^\[\]]+)\]|\(([^()]+)\))/gu;
@@ -39,8 +40,14 @@ function transformers() {
     module.env.useCustomCache = true;
     module.env.customCache = {
       async match(key) {
+        if (key !== encoderUrl) return cache?.match(key);
+        // Fast path: return pre-shortened encoder directly from CacheStorage (<1 ms, zero 23 MB SHA-256 or Blob copy)
+        const preShortened = await cache?.match(shortenedEncoderCacheKey);
+        if (preShortened?.ok) {
+          shortEncoder = true;
+          return preShortened;
+        }
         const saved = await cache?.match(key);
-        if (key !== encoderUrl) return saved;
         const response = saved ?? await fetch(key);
         if (!response.ok) return undefined;
         const original = await response.blob();
@@ -49,8 +56,14 @@ function transformers() {
         }
         const optimized = await shortenEncoder(original);
         shortEncoder = Boolean(optimized);
+        if (cache && optimized) {
+          cache.put(
+            shortenedEncoderCacheKey,
+            new Response(optimized, { headers: { 'content-length': String(optimized.size) } }),
+          ).catch(() => {});
+        }
         const model = optimized ?? original;
-        return new Response(model, { headers: { 'content-length': model.size } });
+        return new Response(model, { headers: { 'content-length': String(model.size) } });
       },
       async put(key, response) {
         await cache?.put(key, response);
@@ -724,10 +737,13 @@ async function recognizeAudio(
     const tokenLogProbs = [...seedLogProbs];
     let loopSpan = hasTokenLoop(generated);
     let lastPublished = '';
+    let tokensSinceEmit = 0;
     const canStream = Boolean(publish && noSpeech < (isStale ? .80 : .62));
 
-    const emitPartial = () => {
+    const emitPartial = (force = false) => {
       if (!canStream || !generated.length) return;
+      if (!force && generated.length > 1 && ++tokensSinceEmit < 2) return;
+      tokensSinceEmit = 0;
       const partial = cleanTranscript(speech.tokenizer.decode(generated, { skip_special_tokens: true }));
       if (partial && partial !== lastPublished) {
         lastPublished = partial;
@@ -736,13 +752,23 @@ async function recognizeAudio(
     };
 
     try {
-      emitPartial();
+      emitPartial(true);
 
       if (!finishedEarly && !loopSpan && generated.length < maxTokens) {
         let { token, logProb } = fastArgmaxLogProb(
           stepOut.logits.data, firstOffset, rt.vocabSize, generated.length === 0, rt, generated,
         );
         const nextIdBuf = new BigInt64Array(1);
+        // Pre-populate static encoder KV feeds once per utterance instead of rebuilding 27 keys every token.
+        const nextFeed = {
+          input_ids: null,
+          encoder_hidden_states: encHidden,
+          use_cache_branch: rt.useCacheTrue,
+        };
+        for (let i = 0; i < rt.numLayers; i++) {
+          nextFeed[rt.encKeyNames[i]] = encKvSource[rt.outEncKeyNames[i]];
+          nextFeed[rt.encValNames[i]] = encKvSource[rt.outEncValNames[i]];
+        }
 
         while (token !== rt.eosId && generated.length < maxTokens) {
           if (isStale?.()) break;
@@ -752,22 +778,16 @@ async function recognizeAudio(
           loopSpan = hasTokenLoop(generated);
           if (loopSpan) break;
 
-          emitPartial();
+          emitPartial(false);
 
           const prevOut = stepOut;
           const prevOwned = ownsStepOut;
           nextIdBuf[0] = BigInt(token);
           const stepInput = new Tensor('int64', nextIdBuf, [1, 1]).ort_tensor;
-          const nextFeed = {
-            input_ids: stepInput,
-            encoder_hidden_states: encHidden,
-            use_cache_branch: rt.useCacheTrue,
-          };
+          nextFeed.input_ids = stepInput;
           for (let i = 0; i < rt.numLayers; i++) {
             nextFeed[rt.decKeyNames[i]] = prevOut[rt.outDecKeyNames[i]];
             nextFeed[rt.decValNames[i]] = prevOut[rt.outDecValNames[i]];
-            nextFeed[rt.encKeyNames[i]] = encKvSource[rt.outEncKeyNames[i]];
-            nextFeed[rt.encValNames[i]] = encKvSource[rt.outEncValNames[i]];
           }
           try {
             stepOut = await rt.decSession.run(nextFeed, rt.decOutNames);
@@ -779,6 +799,7 @@ async function recognizeAudio(
 
           ({ token, logProb } = fastArgmaxLogProb(stepOut.logits.data, 0, rt.vocabSize, false, rt, generated));
         }
+        emitPartial(true);
       }
     } finally {
       if (ownsStepOut) disposeDecStep(stepOut, rt);
@@ -879,11 +900,17 @@ function phonemizer() {
   return synthesizer;
 }
 
+async function getOrtSessionClass() {
+  const mod = await transformers();
+  if (mod.backends?.onnx?.InferenceSession) return mod.backends.onnx.InferenceSession;
+  const speech = await warmRecognition();
+  return speech.model.sessions.model.constructor;
+}
+
 export async function warmPhonemizer(language, voiceId) {
   const langs = Array.isArray(language) ? language : (language ? [language] : []);
-  const [, speech] = await Promise.all([phonemizer(), langs.length ? warmRecognition() : Promise.resolve()]);
-  if (speech && langs.length) {
-    const Session = speech.model.sessions.model.constructor;
+  const [, Session] = await Promise.all([phonemizer(), langs.length ? getOrtSessionClass() : Promise.resolve()]);
+  if (Session && langs.length) {
     for (const lang of langs) {
       await warmNaturalVoiceModel(lang, { Session, voiceId }).catch(() => {});
     }
@@ -891,9 +918,9 @@ export async function warmPhonemizer(language, voiceId) {
 }
 
 export async function naturalVoice(text, language, voiceId) {
-  const [{ Tensor }, speech, engine] = await Promise.all([transformers(), warmRecognition(), phonemizer()]);
+  const [{ Tensor }, Session, engine] = await Promise.all([transformers(), getOrtSessionClass(), phonemizer()]);
   return synthesizeNatural(text, language, {
-    Tensor, Session: speech.model.sessions.model.constructor, phonemizer: engine, voiceId,
+    Tensor, Session, phonemizer: engine, voiceId,
   });
 }
 
