@@ -115,7 +115,9 @@ function retailOverride(text, source, target) {
     if (/^donde (?:estan|quedan) los probadores$/u.test(phrase)) return 'Where are the fitting rooms?';
     if (phrase === 'cuanto cuesta' || phrase === 'cuanto es' || phrase === 'cuanto sale') return 'How much is it?';
     if (phrase === 'cuanto cuesta esto') return 'How much does this cost?';
-    if (phrase === 'la cuenta por favor') return 'The check, please.';
+    if (phrase === 'la cuenta por favor' || phrase === 'me trae la cuenta por favor' || phrase === 'me da la cuenta por favor') {
+      return 'Could I have the check, please?';
+    }
   } else if (source === 'en' && target === 'es') {
     if (phrase === 'yes' || phrase === 'yeah') return 'Sí.';
     if (phrase === 'no') return 'No.';
@@ -134,7 +136,10 @@ function retailOverride(text, source, target) {
     if (phrase === 'where is the bathroom' || phrase === 'where is the restroom') return '¿Dónde está el baño?';
     if (phrase === 'where is the fitting room') return '¿Dónde está el probador?';
     if (phrase === 'where are the fitting rooms') return '¿Dónde están los probadores?';
-    if (phrase === 'how much is it' || phrase === 'how much is this') return '¿Cuánto cuesta esto?';
+    if (phrase === 'how much is it' || phrase === 'how much is this' || phrase === 'how much does this cost') return '¿Cuánto cuesta esto?';
+    if (/^(?:can|could|may) (?:i|we) (?:get|have) the check(?: please)?$/u.test(phrase) || phrase === 'the check please' || phrase === 'check please') {
+      return '¿Me trae la cuenta, por favor?';
+    }
     if (phrase === 'intended') return 'intencionado';
   }
   return undefined;
@@ -147,6 +152,9 @@ function cleanTranslation(translated, sourceText, source, target) {
     out = out.replace(/^[-–—]\s+/u, '');
   }
   out = out.replace(/\$\s+(\d)/gu, '$$$1');
+  if (sourceText.includes('$')) {
+    out = out.replace(/(\d+(?:[.,]\d+)?)\s*\$(?!\d)/gu, '$$$1');
+  }
   if (source === 'es' && target === 'en') {
     if (/\bprobadores\b/iu.test(sourceText)) {
       out = out.replace(/\btesters\b/giu, m => m[0] === 'T' ? 'Fitting rooms' : 'fitting rooms');
@@ -156,7 +164,13 @@ function cleanTranslation(translated, sourceText, source, target) {
     if (/\btalla\s+mediana\b/iu.test(sourceText)) {
       out = out.replace(/\baverage\s+size\b/giu, m => m[0] === 'A' ? 'Medium size' : 'medium size');
     }
+    if (/\b(?:devolver|cambiar|compra)\b/iu.test(sourceText) && /\bticket\b/iu.test(sourceText)) {
+      out = out.replace(/\bticket\b/giu, m => m[0] === 'T' ? 'Receipt' : 'receipt');
+    }
   } else if (target === 'es') {
+    if (/\bthe\s+check\b/iu.test(sourceText) && !/\b(?:bank|cashier|paycheck|account)\b/iu.test(sourceText)) {
+      out = out.replace(/\bel\s+cheque\b/giu, m => m[0] === 'E' ? 'La cuenta' : 'la cuenta');
+    }
     if (out.startsWith('¿') && !out.includes('?')) out = out.slice(1).trim();
     if (out.startsWith('¡') && !out.includes('!')) out = out.slice(1).trim();
     if (out.endsWith('?') && !out.includes('¿')) out = '¿' + out;

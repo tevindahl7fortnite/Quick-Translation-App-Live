@@ -93,7 +93,16 @@
           <p data-source-text></p>
         </div>
         <div class="result">
-          <p class="label" data-target-label></p>
+          <div class="label label-row">
+            <span data-target-label></span>
+            <button type="button" class="replay-btn" data-replay aria-label="Play translation">
+              <svg class="replay-icon" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M4.2 2.8a1 1 0 0 1 1.52-.85l7.2 4.5a1 1 0 0 1 0 1.7l-7.2 4.5A1 1 0 0 1 4.2 11.8V2.8Z"/>
+              </svg>
+              <span class="mini-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span data-replay-text>Replay</span>
+            </button>
+          </div>
           <p data-target-text></p>
         </div>
       </li>

@@ -316,7 +316,13 @@ function correctSpanish(text) {
     .replace(/\btargeta(s)?\b/giu, (word, plural = '') => preserveCase(word, 'tarjeta' + plural))
     .replace(/\befetivo\b/giu, word => preserveCase(word, 'efectivo'))
     .replace(/\bdesquento(s)?\b/giu, (word, plural = '') => preserveCase(word, 'descuento' + plural))
-    .replace(/\b(el|los|un|al)\s+bano(s)?\b/giu, (_, art, plural = '') => `${art} baño${plural}`);
+    .replace(/\b(el|los|un|al)\s+bano(s)?\b/giu, (_, art, plural = '') => `${art} baño${plural}`)
+    .replace(/\bnesesito\b/giu, word => preserveCase(word, 'necesito'))
+    .replace(/\bporfavor\b/giu, word => preserveCase(word, 'por favor'))
+    .replace(/\bgrasias\b/giu, word => preserveCase(word, 'gracias'))
+    .replace(/\bdisqulpe\b/giu, word => preserveCase(word, 'disculpe'))
+    .replace(/\bcu[aá]nto\s+bale\b/giu, word => preserveCase(word, 'cuánto vale'))
+    .replace(/\bquiero\s+saver\b/giu, word => preserveCase(word, 'quiero saber'));
 }
 
 function hasRepeatedPhrase(text, shortClip) {
@@ -349,7 +355,7 @@ function languageEvidence(text, language) {
 
 export async function recognize(
   samples,
-  { isStale, onText, sourceLanguage, draftTokens, draftLanguage, isFinalCandidate } = {},
+  { isStale, onText, sourceLanguage, expectedLanguage, draftTokens, draftLanguage, isFinalCandidate } = {},
 ) {
   const [lib, speech] = await Promise.all([transformers(), warmRecognition()]);
   const initialPadding = (isStale && !isFinalCandidate)
@@ -357,7 +363,7 @@ export async function recognize(
     : (samples.length <= 28000 ? Math.max(16000, 32000 - samples.length) : 11200);
   return recognizeAudio(
     samples,
-    { isStale, onText, sourceLanguage, draftTokens, draftLanguage, isFinalCandidate },
+    { isStale, onText, sourceLanguage, expectedLanguage, draftTokens, draftLanguage, isFinalCandidate },
     lib,
     speech,
     initialPadding,
@@ -367,7 +373,7 @@ export async function recognize(
 
 async function recognizeAudio(
   samples,
-  { isStale, onText, sourceLanguage, draftTokens, draftLanguage, isFinalCandidate },
+  { isStale, onText, sourceLanguage, expectedLanguage, draftTokens, draftLanguage, isFinalCandidate },
   lib,
   speech,
   padding,
@@ -554,9 +560,11 @@ async function recognizeAudio(
             if (!text || repeated) return -Infinity;
             const other = lang === 'en' ? 'es' : 'en';
             const stutter = /^([a-z])[.,]?(?:\s+\1[.,]?)+$/iu.test(text);
+            const continuityBonus = (expectedLanguage && lang === expectedLanguage && margin < 1.75) ? .18 : 0;
             return Math.log(Math.max(.001, confidence))
               + languageEvidence(text, lang)
               - languageEvidence(text, other) * .85
+              + continuityBonus
               - penalty
               - (weakShortReply && stutter ? .75 : 0);
           };
@@ -623,19 +631,28 @@ async function recognizeAudio(
       || (noSpeech > .72 && selected.confidence < .42)) return;
 
     const phrase = normalized(selected.text);
-    const languageFromWords = /^(?:yes|yeah|yep|nope|okay|ok|thanks|thank you|thank you very much|you're welcome|hello|hi|good morning|good afternoon|good evening|goodbye|bye|excuse me|sorry|please|one moment|just a moment)$/u.test(phrase) ? 'en'
+    // Reject phantom Whisper hallucinations ("Thank you.", "Gracias.", "Bye.") on brief coughs/bumps.
+    if (samples.length < 22000 && noSpeech > .58 && selected.confidence < .52
+      && /^(?:thank you|thanks|gracias|you|bye)$/iu.test(phrase)) {
+      return;
+    }
+
+    const isSharedReply = /^(?:no|ok|okay|oh|ah|eh)$/u.test(phrase);
+    const languageFromWords = /^(?:yes|yeah|yep|nope|thanks|thank you|thank you very much|you're welcome|hello|hi|good morning|good afternoon|good evening|goodbye|bye|excuse me|sorry|please|one moment|just a moment)$/u.test(phrase) ? 'en'
       : /^(?:sí|gracias|muchas gracias|de nada|por favor|perdón|disculpe|disculpa|hola|buenos días|buenas tardes|buenas noches|adiós|hasta luego|claro|cómo no|un momento|(?:me )?(?:entiendes|intiendes)|mentiendes|entiendo|mande)$/u.test(phrase) ? 'es'
-      : selected.language;
+      : (isSharedReply && expectedLanguage && margin < 1.85 ? expectedLanguage : selected.language);
     const detected = sourceLanguage ?? languageFromWords;
     const text = detected === 'es' ? correctSpanish(selected.text) : selected.text;
     const knownWord = languageEvidence(text, detected) > 0 || /^(?:yes|yeah|sí|no|ok|okay|thanks|thank you)$/u.test(phrase);
     const differentReading = runnerUp?.text && !runnerUp.repeated
       && normalized(runnerUp.text) !== phrase && runnerUp.language !== detected;
     const brief = samples.length <= 24000;
-    const needsReview = !sourceLanguage && !isStale && brief && (
-      (differentReading && rankGap < .34 && (!knownWord || selected.confidence < .48))
-      || (!knownWord && selected.confidence < .30)
-    );
+    const needsReview = !sourceLanguage && !isStale && brief
+      && !(isSharedReply && expectedLanguage && selected.confidence >= .55)
+      && (
+        (differentReading && rankGap < .34 && (!knownWord || selected.confidence < .48))
+        || (!knownWord && selected.confidence < .30)
+      );
     if (needsReview) {
       const choices = [{ text, language: detected }];
       if (differentReading) choices.push({
@@ -870,9 +887,13 @@ function phonemizer() {
 }
 
 export async function warmPhonemizer(language) {
-  const [, speech] = await Promise.all([phonemizer(), language ? warmRecognition() : Promise.resolve()]);
-  if (language && speech) {
-    await warmNaturalVoiceModel(language, { Session: speech.model.sessions.model.constructor }).catch(() => {});
+  const langs = Array.isArray(language) ? language : (language ? [language] : []);
+  const [, speech] = await Promise.all([phonemizer(), langs.length ? warmRecognition() : Promise.resolve()]);
+  if (speech && langs.length) {
+    const Session = speech.model.sessions.model.constructor;
+    for (const lang of langs) {
+      await warmNaturalVoiceModel(lang, { Session }).catch(() => {});
+    }
   }
 }
 

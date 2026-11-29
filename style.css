@@ -319,9 +319,13 @@ h1 {
   animation: orbit-spin 1.05s linear infinite;
 }
 
-/* Phase 5: Speaking (Mint rhythmic playback cadence) */
+/* Phase 5: Speaking (Mint rhythmic playback cadence, tap to skip) */
 .mic[data-phase="speaking"] {
   --signal: var(--mint);
+  cursor: pointer;
+}
+.mic[data-phase="speaking"]:active .mic-disc {
+  transform: scale(.94);
 }
 .mic[data-phase="speaking"] .mic-disc {
   background: #182d28;
@@ -546,6 +550,46 @@ button[data-active="true"] {
 }
 .turn .result .label { color: var(--accent); }
 .result [data-target-text] { font-size: 1.2rem; font-weight: 760; }
+
+.replay-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1.5px solid #355243;
+  border-radius: 999px;
+  background: #18261f;
+  color: #dff3e6;
+  font-size: .72rem;
+  font-weight: 800;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+}
+.replay-btn:hover { border-color: var(--mint); }
+.replay-btn .mini-wave {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  height: 11px;
+}
+.replay-btn .mini-wave i {
+  width: 2.5px;
+  height: 11px;
+  border-radius: 99px;
+  background: var(--mint);
+  animation: speak-cadence .46s ease-in-out infinite alternate;
+}
+.replay-btn .mini-wave i:nth-child(2) { animation-delay: -.22s; }
+.replay-btn .mini-wave i:nth-child(3) { animation-delay: -.1s; }
+.replay-btn[data-playing="true"] {
+  border-color: var(--mint);
+  background: #173129;
+  color: var(--mint);
+}
+.replay-btn[data-playing="true"] .replay-icon { display: none; }
+.replay-btn[data-playing="true"] .mini-wave { display: inline-flex; }
 
 /* Keyframes (GPU transform + opacity) */
 @keyframes card-enter {

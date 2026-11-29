@@ -27,11 +27,15 @@ const turnTemplate = document.querySelector('#turn-template');
 const names = { en: 'English', es: 'Español' };
 const locales = { en: 'en-US', es: 'es-MX' };
 const FOLLOWUP_WINDOW_MS = 12000;
+const REPLY_CONTINUITY_MS = 25000;
+const ARENA_SAMPLES = 26 * 16000; // Reusable 26-second 16 kHz contiguous audio arena
 
 let current;
 let captionJob;
 let sharedWarmPromise;
 let backgroundPreloadStarted = false;
+let activeReplay;
+let idleReplayContext;
 
 function resetAllEngines(error) {
   sharedWarmPromise = undefined;
@@ -48,14 +52,20 @@ function ensureWarmSpeech() {
   return sharedWarmPromise;
 }
 
+function warmInstalledVoices() {
+  const warmLangs = ['es', 'en'].filter(hasNaturalVoice);
+  if (warmLangs.length) {
+    runEngine('warmVoice', { language: warmLangs }).catch(() => {});
+  }
+}
+
 function warmModelsWhenCached() {
   if (backgroundPreloadStarted || !isOfflineReady()) return;
   backgroundPreloadStarted = true;
   setTimeout(() => {
     ensureWarmSpeech().catch(() => {});
     preloadTranslator().catch(() => {});
-    const warmVoiceLang = hasNaturalVoice('es') ? 'es' : (hasNaturalVoice('en') ? 'en' : undefined);
-    if (warmVoiceLang) runEngine('warmVoice', { language: warmVoiceLang }).catch(() => {});
+    warmInstalledVoices();
   }, 160);
 }
 
@@ -63,6 +73,12 @@ function setDirection(sourceLanguage) {
   if (!langFlow) return;
   const dir = sourceLanguage === 'en' ? 'en-es' : (sourceLanguage === 'es' ? 'es-en' : 'bi');
   if (langFlow.dataset.direction !== dir) langFlow.dataset.direction = dir;
+}
+
+function expectedReplyLanguage(session) {
+  if (session.sourceLanguage || !session.lastTurn) return undefined;
+  if (Date.now() - session.lastTurn.at > REPLY_CONTINUITY_MS) return undefined;
+  return session.lastTurn.language === 'en' ? 'es' : 'en';
 }
 
 function resetAudioVisual() {
@@ -158,9 +174,17 @@ function resetLiveCard() {
   captionTranslation.textContent = '';
 }
 
+function stopActiveReplay() {
+  if (!activeReplay) return;
+  const prev = activeReplay;
+  activeReplay = undefined;
+  prev.cancel?.();
+}
+
 function close(session, title = 'Ready to listen', help = 'Tap Start listening. Speak one at a time, then pause for the translation.') {
   if (current !== session) return;
   current = undefined;
+  stopActiveReplay();
   clearTimeout(session.timer);
   if (session.rafId) cancelAnimationFrame(session.rafId);
   session.queuedLiveTranslate = undefined;
@@ -187,7 +211,8 @@ function listen(session) {
   if (current !== session) return;
   session.queuedLiveTranslate = undefined;
   resetLiveCard();
-  session.frames = [];
+  session.recordingId = (session.recordingId ?? 0) + 1;
+  session.frameCount = 0;
   session.lead = [];
   session.nextCaption = 0.30;
   session.previewLanguage = undefined;
@@ -212,11 +237,25 @@ function listen(session) {
     'Speak close to the phone. Live translation streams as you speak.');
 }
 
+function appendArenaFrame(session, frame) {
+  const offset = session.frameCount * 320;
+  if (offset + 320 > session.audioArena.length) return false;
+  session.audioArena.set(frame, offset);
+  session.frameCount++;
+  return true;
+}
+
+function sliceArenaSamples(session, frameLimit = session.frameCount) {
+  const count = Math.min(frameLimit, session.frameCount);
+  return session.audioArena.slice(0, count * 320);
+}
+
 function captureFrame(session, frame) {
   if (current !== session || !session.listening) return;
   const { voiced, rms, level = 0 } = session.detector.inspect(frame);
   pushAudioLevel(session, voiced ? Math.max(0.18, level) : level * 0.45);
-  if (!session.frames.length) {
+
+  if (!session.frameCount) {
     session.lead.push({ frame, voiced, rms });
     if (session.lead.length > 22) session.lead.shift();
     if (!voiced) return;
@@ -226,10 +265,13 @@ function captureFrame(session, frame) {
     // Reject steady fan/hum drones by checking loudness envelope across the onset window.
     const levels = recentWindow.map(block => block.rms);
     if (Math.max(...levels) < Math.max(0.0001, Math.min(...levels)) * 1.32) return;
-    session.frames = session.lead.map(block => block.frame);
+
+    session.frameCount = 0;
+    for (const block of session.lead) appendArenaFrame(session, block.frame);
+    session.lead = [];
     session.sourceLanguage = languageSelect.value === 'auto' ? undefined : languageSelect.value;
     session.voiceTime = speechFrames.length * frameSeconds;
-    session.lastVoicedFrame = session.frames.length;
+    session.lastVoicedFrame = session.frameCount;
     caption.dataset.streaming = 'true';
     captionSourceLabel.textContent = session.sourceLanguage ? names[session.sourceLanguage] + ' · Live' : 'Listening · Live';
     captionBadge.hidden = true;
@@ -241,16 +283,17 @@ function captureFrame(session, frame) {
     return;
   }
 
-  session.frames.push(frame);
+  appendArenaFrame(session, frame);
   session.quietTime = voiced ? 0 : session.quietTime + frameSeconds;
   if (voiced) {
     session.voiceTime += frameSeconds;
-    session.lastVoicedFrame = session.frames.length;
+    session.lastVoicedFrame = session.frameCount;
   }
 
   const endSilence = session.voiceTime < 1.0 ? 0.42 : 0.48;
-  if (session.quietTime < endSilence && session.frames.length * frameSeconds < 25) {
-    if (session.warmReady && !captionJob && session.frames.length * frameSeconds <= 23) {
+  const totalSec = session.frameCount * frameSeconds;
+  if (session.quietTime < endSilence && totalSec < 25) {
+    if (session.warmReady && !captionJob && totalSec <= 23.5) {
       if (session.quietTime < 0.18 && session.voiceTime >= session.nextCaption) {
         previewCaption(session, { isFinalCandidate: false });
       } else if (
@@ -260,8 +303,7 @@ function captureFrame(session, frame) {
           || session.lastPreview.coveredVoicedFrame < session.lastVoicedFrame
           || !session.lastPreview.isFinalCandidate)
       ) {
-        // Speculatively run full-precision recognition during the end-of-speech pause
-        // so the turn finishes nearly instantaneously once the pause completes.
+        // Speculatively run full-precision recognition during the end-of-speech pause.
         previewCaption(session, { isFinalCandidate: true });
       }
     }
@@ -276,16 +318,16 @@ function captureFrame(session, frame) {
   session.listening = false;
   caption.dataset.streaming = 'false';
   session.stream.getAudioTracks().forEach(track => { track.enabled = false; });
-  const keepFrames = Math.min(session.frames.length, session.lastVoicedFrame + 13);
-  const finalFrames = session.frames.slice(0, keepFrames);
+  const keepFrames = Math.min(session.frameCount, session.lastVoicedFrame + 13);
+  const finalSamples = sliceArenaSamples(session, keepFrames);
   const lastVoicedFrame = session.lastVoicedFrame;
   const cachedPreview = session.lastPreview;
-  const activeJob = (captionJob?.session === session && captionJob.recording === session.frames)
+  const activeJob = (captionJob?.session === session && captionJob.recordingId === session.recordingId)
     ? captionJob
     : undefined;
-  session.frames = [];
+  session.frameCount = 0;
   session.lead = [];
-  processTurn(session, finalFrames, { cachedPreview, lastVoicedFrame, activeJob });
+  processTurn(session, finalSamples, { cachedPreview, lastVoicedFrame, activeJob });
 }
 
 function resolveWithRepairs(session, rawText, language) {
@@ -359,7 +401,6 @@ function showCaption(session, rawText, language, { isPartial = false } = {}) {
   const normPrev = normCompare(prev);
   const normNext = normCompare(text);
 
-  // Prevent flicker when a new streaming preview pass re-emits the already-displayed prefix.
   if (
     isPartial
     && !corrected
@@ -392,20 +433,21 @@ function showCaption(session, rawText, language, { isPartial = false } = {}) {
 }
 
 function previewCaption(session, { isFinalCandidate = false } = {}) {
-  const recording = session.frames;
+  const recordingId = session.recordingId;
   const coveredVoicedFrame = session.lastVoicedFrame;
   const startedVoiceTime = session.voiceTime;
   const sliceEnd = isFinalCandidate
-    ? Math.min(recording.length, coveredVoicedFrame + 13)
-    : recording.length;
-  const samples = combineFrames(recording, sliceEnd);
+    ? Math.min(session.frameCount, coveredVoicedFrame + 13)
+    : session.frameCount;
+  const samples = sliceArenaSamples(session, sliceEnd);
   const hintLanguage = session.sourceLanguage ?? session.previewLanguage;
+  const expectedLanguage = hintLanguage ? undefined : expectedReplyLanguage(session);
   const draftTokens = session.lastPreview?.tokens;
   const draftLanguage = session.lastPreview?.language;
 
   const job = {
     session,
-    recording,
+    recordingId,
     frameCount: sliceEnd,
     sampleCount: samples.length,
     coveredVoicedFrame,
@@ -418,20 +460,21 @@ function previewCaption(session, { isFinalCandidate = false } = {}) {
     {
       samples,
       sourceLanguage: hintLanguage,
+      expectedLanguage,
       draftTokens,
       draftLanguage,
       isFinalCandidate,
     },
     [samples.buffer],
     partial => {
-      if (partial?.text && current === session && session.listening && session.frames === recording) {
+      if (partial?.text && current === session && session.listening && session.recordingId === recordingId) {
         showCaption(session, partial.text, partial.language, { isPartial: true });
       }
     },
   )
     .then(result => {
       if (result?.text && current === session) {
-        if (!session.sourceLanguage && result.margin >= 2.0) {
+        if (!session.sourceLanguage && result.margin >= 1.85) {
           session.previewLanguage = result.language;
         }
         const enriched = {
@@ -441,7 +484,7 @@ function previewCaption(session, { isFinalCandidate = false } = {}) {
           coveredVoicedFrame,
           isFinalCandidate,
         };
-        if (session.listening && session.frames === recording) {
+        if (session.listening && session.recordingId === recordingId) {
           session.lastPreview = enriched;
           showCaption(session, result.text, result.language, { isPartial: false });
         }
@@ -455,12 +498,30 @@ function previewCaption(session, { isFinalCandidate = false } = {}) {
     })
     .finally(() => {
       if (captionJob === job) captionJob = undefined;
-      if (current === session && session.listening && session.frames === recording) {
-        session.nextCaption = Math.max(session.voiceTime + 0.06, startedVoiceTime + 0.22);
+      if (current === session && session.listening && session.recordingId === recordingId) {
+        const clipSec = sliceEnd * frameSeconds;
+        const step = clipSec < 4.5 ? 0.20 : clipSec < 9.5 ? 0.30 : 0.44;
+        session.nextCaption = Math.max(session.voiceTime + 0.06, startedVoiceTime + step);
       }
     });
 
   captionJob = job;
+}
+
+function wireReplayButton(item, getText, getTarget) {
+  const btn = item.querySelector('[data-replay]');
+  const labelSpan = item.querySelector('[data-replay-text]');
+  if (!btn) return;
+  btn.onclick = () => {
+    const text = getText();
+    const target = getTarget();
+    if (!text || !target) return;
+    if (activeReplay?.btn === btn) {
+      stopActiveReplay();
+      return;
+    }
+    void replayTurnAudio(btn, labelSpan, text, target);
+  };
 }
 
 function addToTranscript(text, language, translated, target, corrected = false) {
@@ -476,6 +537,7 @@ function addToTranscript(text, language, translated, target, corrected = false) 
   const targetText = item.querySelector('[data-target-text]');
   targetText.lang = target;
   targetText.textContent = translated;
+  wireReplayButton(item, () => targetText.textContent, () => targetText.lang);
   turns.prepend(item);
   transcript.hidden = false;
   resetLiveCard();
@@ -496,16 +558,7 @@ function updateTranscriptTurn(item, text, language, translated, target) {
   resetLiveCard();
 }
 
-function combineFrames(frames, count = frames.length) {
-  const limit = Math.min(count, frames.length);
-  const samples = new Float32Array(limit * 320);
-  for (let i = 0; i < limit; i++) {
-    samples.set(frames[i], i * 320);
-  }
-  return samples;
-}
-
-function speakWithSystemVoice(session, text, voice) {
+function speakWithSystemVoice(owner, text, voice) {
   return new Promise(resolve => {
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = voice.lang;
@@ -515,12 +568,12 @@ function speakWithSystemVoice(session, text, voice) {
     function finish(played) {
       clearTimeout(watchdog);
       utterance.onstart = utterance.onend = utterance.onerror = null;
-      session.finishSpeech = undefined;
+      owner.finishSpeech = undefined;
       if (!played) speechSynthesis.cancel();
       resolve(played);
     }
     watchdog = setTimeout(() => finish(false), 1800);
-    session.finishSpeech = finish;
+    owner.finishSpeech = finish;
     utterance.onstart = () => {
       clearTimeout(watchdog);
       watchdog = setTimeout(() => finish(false), Math.max(5500, text.length * 145));
@@ -535,28 +588,27 @@ function speakWithSystemVoice(session, text, voice) {
   });
 }
 
-async function speakNaturalPipelined(session, text, language) {
+async function speakNaturalPipelined(owner, isAlive, text, language) {
   const clauses = text.length > 52 ? splitSentences(text, language) : [text];
   if (clauses.length <= 1) {
     const natural = await runEngine('naturalVoice', { text, language });
-    return Boolean(natural && current === session && await playSamples(session, natural.samples, natural.sampleRate));
+    return Boolean(natural && isAlive() && await playSamples(owner, natural.samples, natural.sampleRate));
   }
   let nextPromise = runEngine('naturalVoice', { text: clauses[0], language });
   for (let i = 0; i < clauses.length; i++) {
     const chunk = await nextPromise;
-    if (current !== session || !chunk?.samples?.length) return false;
-    // Synthesize sentence i+1 in the background worker while sentence i plays through the speaker.
+    if (!isAlive() || !chunk?.samples?.length) return false;
     nextPromise = i + 1 < clauses.length
       ? runEngine('naturalVoice', { text: clauses[i + 1], language })
       : null;
     nextPromise?.catch(() => {});
-    const ok = await playSamples(session, chunk.samples, chunk.sampleRate);
-    if (!ok || current !== session) return false;
+    const ok = await playSamples(owner, chunk.samples, chunk.sampleRate);
+    if (!ok || !isAlive()) return false;
   }
   return true;
 }
 
-async function speak(session, text, language) {
+async function speak(owner, text, language, isAlive = () => current === owner) {
   const nativeVoices = (window.speechSynthesis?.getVoices() ?? [])
     .filter(voice => voice.localService && voice.lang.toLowerCase().split(/[-_]/)[0] === language);
   const quality = voice => (/\b(?:enhanced|premium|natural)\b/i.test(voice.name) ? 8 : 0)
@@ -565,41 +617,42 @@ async function speak(session, text, language) {
 
   if (hasNaturalVoice(language)) {
     try {
-      if (await speakNaturalPipelined(session, text, language)) return true;
+      if (await speakNaturalPipelined(owner, isAlive, text, language)) return true;
     } catch (error) {
       console.warn('Natural voice playback failed', error);
     }
   }
-  if (current !== session) return false;
-  if (systemVoice && await speakWithSystemVoice(session, text, systemVoice)) return true;
-  if (current !== session) return false;
+  if (!isAlive()) return false;
+  if (systemVoice && await speakWithSystemVoice(owner, text, systemVoice)) return true;
+  if (!isAlive()) return false;
 
   try {
     const samples = await runEngine('voice', { text, language });
-    return current === session && await playSamples(session, samples, 22050);
+    return isAlive() && await playSamples(owner, samples, 22050);
   } catch (error) {
     console.warn('Voice playback failed', error);
     return false;
   }
 }
 
-function playSamples(session, samples, sampleRate) {
+function playSamples(owner, samples, sampleRate) {
   if (!samples?.length) return false;
-  const buffer = session.context.createBuffer(1, samples.length, sampleRate);
+  const buffer = owner.context.createBuffer(1, samples.length, sampleRate);
   buffer.copyToChannel(samples, 0);
-  const audio = session.context.createBufferSource();
+  const audio = owner.context.createBufferSource();
   audio.buffer = buffer;
-  audio.connect(session.context.destination);
+  audio.connect(owner.context.destination);
   return new Promise(resolve => {
     const watchdog = setTimeout(() => finish(false), (buffer.duration + 2) * 1000);
     function finish(played) {
       clearTimeout(watchdog);
       audio.onended = null;
+      try { audio.stop(); } catch {}
       audio.disconnect();
-      session.finishSpeech = undefined;
+      owner.finishSpeech = undefined;
       resolve(played);
     }
-    session.finishSpeech = finish;
+    owner.finishSpeech = finish;
     audio.onended = () => finish(true);
     try {
       audio.start();
@@ -607,6 +660,50 @@ function playSamples(session, samples, sampleRate) {
       finish(false);
     }
   });
+}
+
+async function replayTurnAudio(btn, labelSpan, text, target) {
+  stopActiveReplay();
+  if (current && (current.processing || current.frameCount > 0)) return;
+
+  const pausedSession = current?.listening ? current : undefined;
+  if (pausedSession) {
+    pausedSession.listening = false;
+    pausedSession.stream?.getAudioTracks().forEach(track => { track.enabled = false; });
+    display('speaking', 'Replaying ' + names[target] + '…', 'Tap Replay again or the orb to stop.');
+  }
+
+  let context = pausedSession?.context;
+  if (!context) {
+    idleReplayContext ??= new AudioContext();
+    context = idleReplayContext;
+    await context.resume().catch(() => {});
+  }
+
+  let cancelled = false;
+  const owner = { context, finishSpeech: undefined };
+  const state = {
+    btn,
+    cancel() {
+      cancelled = true;
+      owner.finishSpeech?.(false);
+      window.speechSynthesis?.cancel();
+    },
+  };
+  activeReplay = state;
+  btn.dataset.playing = 'true';
+  if (labelSpan) labelSpan.textContent = 'Stop';
+
+  try {
+    await speak(owner, text, target, () => !cancelled && activeReplay === state);
+  } finally {
+    btn.dataset.playing = 'false';
+    if (labelSpan) labelSpan.textContent = 'Replay';
+    if (activeReplay === state) activeReplay = undefined;
+    if (pausedSession && current === pausedSession) {
+      pausedSession.timer = setTimeout(() => listen(pausedSession), 240);
+    }
+  }
 }
 
 function confirmTurn(session, choices) {
@@ -638,7 +735,7 @@ function confirmTurn(session, choices) {
   });
 }
 
-async function processTurn(session, frames, { cachedPreview, lastVoicedFrame, activeJob } = {}) {
+async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFrame, activeJob } = {}) {
   session.processing = true;
   session.queuedLiveTranslate = undefined;
   display('working', 'Finishing translation…', 'Pause while the app finishes this turn.');
@@ -649,8 +746,6 @@ async function processTurn(session, frames, { cachedPreview, lastVoicedFrame, ac
       if (current !== session) return;
     }
 
-    // If an in-flight preview or speculative pause pass already captured all voiced frames,
-    // await it instead of discarding its almost-completed Whisper computation.
     let bestPreview = cachedPreview;
     if (activeJob && activeJob.coveredVoicedFrame >= lastVoicedFrame) {
       const inFlight = await activeJob.promise;
@@ -678,16 +773,17 @@ async function processTurn(session, frames, { cachedPreview, lastVoicedFrame, ac
       result = bestPreview;
     } else {
       cancelCaption();
-      const samples = combineFrames(frames);
+      const lockedSource = session.sourceLanguage ?? (bestPreview?.margin >= 3.0 ? bestPreview.language : undefined);
       result = await runEngine(
         'recognize',
         {
-          samples,
-          sourceLanguage: session.sourceLanguage,
+          samples: finalSamples,
+          sourceLanguage: lockedSource,
+          expectedLanguage: lockedSource ? undefined : expectedReplyLanguage(session),
           draftTokens: bestPreview?.tokens,
           draftLanguage: bestPreview?.language,
         },
-        [samples.buffer],
+        [finalSamples.buffer],
         partial => {
           if (current === session) showCaption(session, partial.text, partial.language, { isPartial: true });
         },
@@ -736,12 +832,12 @@ async function processTurn(session, frames, { cachedPreview, lastVoicedFrame, ac
     }
     session.lastTurn = { text, language, translated, target, at: Date.now(), element: turnElement };
 
-    display('speaking', 'Speaking ' + names[target] + '…', 'Wait for the translation to finish.');
+    display('speaking', 'Speaking ' + names[target] + '…', 'Tap the orb to skip · Listening resumes automatically.');
     const played = await speak(session, translated, target);
     if (current !== session) return;
     display('working', played ? 'Ready for the next turn' : 'Voice playback unavailable',
       played ? 'Listening resumes now.' : 'Read the translation below. Listening resumes shortly.');
-    session.timer = setTimeout(() => listen(session), 300);
+    session.timer = setTimeout(() => listen(session), 260);
   } catch (error) {
     if (current !== session) return;
     console.error(error);
@@ -755,11 +851,18 @@ async function processTurn(session, frames, { cachedPreview, lastVoicedFrame, ac
 }
 
 async function start() {
+  stopActiveReplay();
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext) {
     display('idle', 'Microphone unavailable', 'Open the HTTPS link directly in Safari.');
     return;
   }
-  const session = { listening: false, abort: new AbortController() };
+  const session = {
+    listening: false,
+    abort: new AbortController(),
+    audioArena: new Float32Array(ARENA_SAMPLES),
+    frameCount: 0,
+    recordingId: 0,
+  };
   current = session;
   toggle.dataset.active = 'true';
   toggle.textContent = 'Stop listening';
@@ -777,7 +880,6 @@ async function start() {
     session.warm = ensureWarmSpeech().then(() => { session.warmReady = true; });
     session.warm.catch(() => {});
 
-    // Start warming Bergamot in its own worker immediately in parallel when offline assets are cached.
     if (isOfflineReady()) {
       preloadTranslator(session.abort.signal).catch(() => {});
     } else {
@@ -815,10 +917,7 @@ async function start() {
     await session.warm;
     if (current !== session) return;
     preloadTranslator(session.abort.signal).catch(error => console.debug('Translator preload skipped', error));
-    const warmVoiceLang = hasNaturalVoice('es') ? 'es' : (hasNaturalVoice('en') ? 'en' : undefined);
-    if (warmVoiceLang) {
-      runEngine('warmVoice', { language: warmVoiceLang }).catch(() => {});
-    }
+    warmInstalledVoices();
   } catch (error) {
     if (current !== session) return;
     console.error(error);
@@ -855,11 +954,28 @@ onOfflineStateChange(({ offlineReady, online }) => {
 
 languageSelect.addEventListener('change', () => {
   setDirection(languageSelect.value === 'auto' ? undefined : languageSelect.value);
-  if (current?.listening && !current.frames.length) listen(current);
+  if (current?.listening && !current.frameCount) listen(current);
+});
+
+mic.addEventListener('click', () => {
+  if (activeReplay) {
+    stopActiveReplay();
+    return;
+  }
+  if (current?.finishSpeech) {
+    window.speechSynthesis?.cancel();
+    current.finishSpeech(true);
+  }
 });
 
 toggle.addEventListener('click', () => current ? close(current) : start());
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && current) close(current);
+  if (document.hidden) {
+    stopActiveReplay();
+    if (current) close(current);
+  }
 });
-window.addEventListener('pagehide', () => { if (current) close(current); });
+window.addEventListener('pagehide', () => {
+  stopActiveReplay();
+  if (current) close(current);
+});

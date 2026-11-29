@@ -1,6 +1,7 @@
 import { dataCacheName, voiceModels } from './assets.js';
 
-let voice;
+const voices = new Map();
+const loadingVoices = new Map();
 const segmenters = new Map();
 
 function getSentences(text, language) {
@@ -14,30 +15,46 @@ function getSentences(text, language) {
 }
 
 export async function warmNaturalVoiceModel(language, { Session }) {
-  if (!language || (voice && voice.language === language)) return;
-  const url = voiceModels[language];
-  if (!url) return;
-  const cache = await caches.open(dataCacheName);
-  const [model, configFile] = await Promise.all([cache.match(url), cache.match(url + '.json')]);
-  if (!model || !configFile) return;
-  if (voice) {
-    await voice.session.release();
-    voice = undefined;
-  }
-  const config = await configFile.json();
-  const session = await Session.create(new Uint8Array(await model.arrayBuffer()), {
-    executionProviders: ['wasm'],
+  if (!language || voices.has(language)) return voices.get(language);
+  if (loadingVoices.has(language)) return loadingVoices.get(language);
+
+  const job = (async () => {
+    const url = voiceModels[language];
+    if (!url) return undefined;
+    const cache = await caches.open(dataCacheName);
+    const [model, configFile] = await Promise.all([cache.match(url), cache.match(url + '.json')]);
+    if (!model || !configFile) return undefined;
+    const config = await configFile.json();
+    const bytes = new Uint8Array(await model.arrayBuffer());
+    let session;
+    try {
+      session = await Session.create(bytes, { executionProviders: ['wasm'] });
+    } catch (error) {
+      // Low-memory fallback: release the other cached voice session and retry once.
+      for (const [otherLang, entry] of voices) {
+        if (otherLang !== language) {
+          await entry.session.release().catch(() => {});
+          voices.delete(otherLang);
+        }
+      }
+      session = await Session.create(bytes, { executionProviders: ['wasm'] });
+    }
+    const entry = { language, config, session };
+    voices.set(language, entry);
+    return entry;
+  })().finally(() => {
+    loadingVoices.delete(language);
   });
-  voice = { language, config, session };
+
+  loadingVoices.set(language, job);
+  return job;
 }
 
 export async function synthesizeNatural(text, language, { Tensor, Session, phonemizer }) {
-  if (!voice || voice.language !== language) {
-    await warmNaturalVoiceModel(language, { Session });
-    if (!voice || voice.language !== language) return;
-  }
+  const active = voices.get(language) ?? await warmNaturalVoiceModel(language, { Session });
+  if (!active) return;
 
-  const { config, session } = voice;
+  const { config, session } = active;
   phonemizer.set_voice(config.espeak.voice);
   const ids = [...config.phoneme_id_map['^'], ...config.phoneme_id_map._];
   const sentences = getSentences(text, language);

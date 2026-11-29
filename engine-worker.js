@@ -25,6 +25,7 @@ self.addEventListener('message', ({ data }) => {
             result = await recognize(data.samples, {
               isStale: () => id !== newestCaption,
               sourceLanguage: data.sourceLanguage,
+              expectedLanguage: data.expectedLanguage,
               draftTokens: data.draftTokens,
               draftLanguage: data.draftLanguage,
               isFinalCandidate: data.isFinalCandidate,
@@ -38,6 +39,7 @@ self.addEventListener('message', ({ data }) => {
         case 'recognize':
           result = await recognize(data.samples, {
             sourceLanguage: data.sourceLanguage,
+            expectedLanguage: data.expectedLanguage,
             draftTokens: data.draftTokens,
             draftLanguage: data.draftLanguage,
             onText: partial => self.postMessage({ id, partial }),
