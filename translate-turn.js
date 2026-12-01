@@ -84,7 +84,13 @@ export function normalizeSourceText(text, source) {
   const hasEndPunct = /[.!?:;…]$/u.test(out);
   const words = out.split(/\s+/u);
   const questionStart = source === 'es' ? SPANISH_QUESTION_START : ENGLISH_QUESTION_START;
-  if (!hasEndPunct && words.length >= 2 && questionStart.test(out) && !DANGLING_QUESTION_TAIL.test(out)) {
+  const singleWordQuestion = source === 'es'
+    ? /^(?:d[oó]nde|cu[aá]nto(?:s|as)?|cu[aá]ndo|c[oó]mo|cu[aá]l(?:es)?|qui[eé]n(?:es)?|qu[eé])$/iu
+    : /^(?:where|when|why|what|who|which|how)$/iu;
+  if (!hasEndPunct && (
+    (words.length >= 2 && questionStart.test(out) && !DANGLING_QUESTION_TAIL.test(out))
+    || (words.length === 1 && singleWordQuestion.test(out))
+  )) {
     out = out.replace(/[,—–-]+$/u, '') + '?';
   }
   if (source === 'es' && out.endsWith('?')) {

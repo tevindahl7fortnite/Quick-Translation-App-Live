@@ -299,10 +299,18 @@ function preserveCase(source, replacement) {
 }
 
 export function correctSpanish(text) {
-  // Correct unambiguous non-word Spanish ASR homophones and mergers from Whisper Base q8.
-  return text
+  // Correct unambiguous Spanish ASR splits, homophones, and mergers from Whisper Base q8.
+  let out = text
+    // Split / misheard "Hola" ("o la", "Oh la", "Oh, la", "Ola", "Hóla", "Holla") at start or standalone
+    .replace(/^(?:¡)?(?:o\s+la|oh[,]?\s+la|[oó]la|h[oó]la|holla)(?=[.!?,;:\s]|$)/iu, word => {
+      const prefix = word.startsWith('¡') ? '¡' : '';
+      return prefix + 'Hola';
+    })
+    .replace(/^(?:a\s+di[oó]s|adios)(?=[.!?,;:\s]|$)/iu, 'Adiós')
+    .replace(/\b(?:asta\s+luego|astaluego)\b/giu, word => preserveCase(word, 'hasta luego'))
     .replace(/\bmentiendes\b/giu, word => preserveCase(word, 'me entiendes'))
     .replace(/\bintiendes\b/giu, word => preserveCase(word, 'entiendes'))
+    .replace(/\bno\s+in\s*tiendo\b/giu, word => preserveCase(word, 'no entiendo'))
     .replace(/\bprovador(es)?\b/giu, (word, plural = '') => preserveCase(word, 'probador' + plural))
     .replace(/\bresibo(s)?\b/giu, (word, plural = '') => preserveCase(word, 'recibo' + plural))
     .replace(/\bdevolber\b/giu, word => preserveCase(word, 'devolver'))
@@ -312,9 +320,23 @@ export function correctSpanish(text) {
     .replace(/\bdesquento(s)?\b/giu, (word, plural = '') => preserveCase(word, 'descuento' + plural))
     .replace(/\b(el|los|un|al)\s+bano(s)?\b/giu, (_, art, plural = '') => `${art} baño${plural}`)
     .replace(/\bnesesito\b/giu, word => preserveCase(word, 'necesito'))
-    .replace(/\bporfavor\b/giu, word => preserveCase(word, 'por favor'))
-    .replace(/\bgrasias\b/giu, word => preserveCase(word, 'gracias'))
-    .replace(/\bdisqulpe\b/giu, word => preserveCase(word, 'disculpe'))
+    .replace(/\b(?:porfavor|por\s+fa\s+vor|porfa|por\s+fa)\b/giu, word => preserveCase(word, 'por favor'))
+    .replace(/\b(?:denada|de\s+na\s+da)\b/giu, word => preserveCase(word, 'de nada'))
+    .replace(/\b(?:grasias|gra\s+cias)\b/giu, word => preserveCase(word, 'gracias'))
+    .replace(/\bmucha\s+gracias\b/giu, word => preserveCase(word, 'muchas gracias'))
+    .replace(/\b(?:disqulpe|dis\s+culpe)\b/giu, word => preserveCase(word, 'disculpe'))
+    .replace(/\bper\s+d[oó]n\b/giu, word => preserveCase(word, 'perdón'))
+    .replace(/\bconpermiso\b/giu, word => preserveCase(word, 'con permiso'))
+    .replace(/\bbueno\s+d[ií]as\b/giu, word => preserveCase(word, 'buenos días'))
+    .replace(/\bbuenos\s+d[ií]a\b/giu, word => preserveCase(word, 'buenos días'))
+    .replace(/\bbuena\s+tardes\b/giu, word => preserveCase(word, 'buenas tardes'))
+    .replace(/\bbuena\s+noches\b/giu, word => preserveCase(word, 'buenas noches'))
+    .replace(/\b(?:estabien|ta\s+bien)\b/giu, word => preserveCase(word, 'está bien'))
+    .replace(/\bmuybien\b/giu, word => preserveCase(word, 'muy bien'))
+    .replace(/\btodobien\b/giu, word => preserveCase(word, 'todo bien'))
+    .replace(/\bunmomento\b/giu, word => preserveCase(word, 'un momento'))
+    .replace(/\bporsupuesto\b/giu, word => preserveCase(word, 'por supuesto'))
+    .replace(/\bno\s+ai\s+problema\b/giu, word => preserveCase(word, 'no hay problema'))
     .replace(/\bcu[aá]nto\s+bale\b/giu, word => preserveCase(word, 'cuánto vale'))
     .replace(/\bquiero\s+saver\b/giu, word => preserveCase(word, 'quiero saber'))
     .replace(/\bestasionar(me|se)?\b/giu, (word, suf = '') => preserveCase(word, 'estacionar' + suf))
@@ -325,6 +347,50 @@ export function correctSpanish(text) {
     .replace(/\bfarmasia(s)?\b/giu, (word, suf = '') => preserveCase(word, 'farmacia' + suf))
     .replace(/\bmedisina(s)?\b/giu, (word, suf = '') => preserveCase(word, 'medicina' + suf))
     .replace(/\bemergensia(s)?\b/giu, (word, suf = '') => preserveCase(word, 'emergencia' + suf));
+
+  // Standalone unaccented "Si" -> "Sí" so Bergamot translates "Yes." instead of "If."
+  if (/^si([.!?]*)$/iu.test(out)) {
+    out = out.replace(/^si/iu, m => (m[0] === 'S' ? 'Sí' : 'sí'));
+  }
+  return out;
+}
+
+export function correctEnglish(text) {
+  return text
+    .replace(/^(?:hel\s+lo|he\s+lo|hullo)(?=[.!?,;:\s]|$)/iu, 'Hello')
+    .replace(/\b(?:tank\s+you|thankyou)\b/giu, word => preserveCase(word, 'thank you'))
+    .replace(/\b(?:ex\s+cuse\s+me|scuse\s+me)\b/giu, word => preserveCase(word, 'excuse me'))
+    .replace(/\bbath\s+room(s)?\b/giu, (word, p = '') => preserveCase(word, 'bathroom' + p))
+    .replace(/\brest\s+room(s)?\b/giu, (word, p = '') => preserveCase(word, 'restroom' + p))
+    .replace(/\bfittingroom(s)?\b/giu, (word, p = '') => preserveCase(word, 'fitting room' + p))
+    .replace(/\byour\s+welcome\b/giu, word => preserveCase(word, "you're welcome"));
+}
+
+export function repairByLanguage(text, language) {
+  return language === 'es' ? correctSpanish(text) : correctEnglish(text);
+}
+
+/**
+ * Prepends 240 ms of clean zero-padded lead-in silence when audio starts abruptly or is a short clip,
+ * preventing Whisper's Conv1D edge reflection from smearing initial phonemes ("Hola" -> "o la").
+ */
+export function padAudioForWhisper(samples) {
+  if (!samples?.length) return samples;
+  const checkLen = Math.min(samples.length, 1600); // first 100 ms
+  let energy = 0;
+  for (let i = 0; i < checkLen; i++) energy += samples[i] * samples[i];
+  const openingRms = Math.sqrt(energy / checkLen);
+  if (samples.length > 40000 && openingRms < 0.008) return samples;
+
+  const leadPad = 3840; // 240 ms @ 16 kHz
+  const out = new Float32Array(leadPad + samples.length);
+  out.set(samples, leadPad);
+  // 8 ms raised-cosine fade-in at splice so zero-to-room-floor transition has no click
+  const fade = Math.min(128, samples.length);
+  for (let i = 0; i < fade; i++) {
+    out[leadPad + i] *= 0.5 * (1 - Math.cos((Math.PI * i) / fade));
+  }
+  return out;
 }
 
 export function hasRepeatedPhrase(text, shortClip) {
@@ -360,11 +426,12 @@ export async function recognize(
   { isStale, onText, sourceLanguage, expectedLanguage, draftTokens, draftLanguage, isFinalCandidate } = {},
 ) {
   const [lib, speech] = await Promise.all([transformers(), warmRecognition()]);
+  const framed = padAudioForWhisper(samples);
   const initialPadding = (isStale && !isFinalCandidate)
-    ? (samples.length < 19200 ? Math.max(6400, 24000 - samples.length) : 6400)
-    : (samples.length <= 28000 ? Math.max(16000, 32000 - samples.length) : 11200);
+    ? (framed.length < 24000 ? Math.max(8000, 32000 - framed.length) : 8000)
+    : (framed.length <= 36000 ? Math.max(19200, 51200 - framed.length) : 14400);
   return recognizeAudio(
-    samples,
+    framed,
     { isStale, onText, sourceLanguage, expectedLanguage, draftTokens, draftLanguage, isFinalCandidate },
     lib,
     speech,
@@ -522,12 +589,14 @@ async function recognizeAudio(
         if (canRetryShort) retryPadding = 128000;
         else return undefined;
       } else {
-        const language = spanishScore > englishScore ? 'es' : 'en';
+        // Compensate gently for Whisper Base's 40:1 English-vs-Spanish training prior so Spanish isn't drowned out.
+        const adjustedSpanish = spanishScore + 0.85;
+        const language = adjustedSpanish > englishScore ? 'es' : 'en';
         const otherLanguage = language === 'en' ? 'es' : 'en';
-        const margin = Math.abs(englishScore - spanishScore);
+        const margin = Math.abs(englishScore - adjustedSpanish);
         const weakShortReply = shortReply && supportedLanguage < .5;
-        const brief = samples.length <= 24000;
-        const clearlyAmbiguous = !isStale && (margin < 1.65 || weakShortReply);
+        const brief = samples.length <= 36000;
+        const clearlyAmbiguous = !isStale && (margin < 2.1 || weakShortReply);
 
         const primaryDraft = (!draftLanguage || draftLanguage === language) ? safeDraft : undefined;
         const primary = await decodeFromSot(
@@ -536,42 +605,44 @@ async function recognizeAudio(
         );
         if (isStale?.()) return;
 
-        const needsAlternative = !isStale && noSpeech < .84 && (
-          clearlyAmbiguous || (
-            brief && (
-              margin < 3.2
-              || primary.confidence < .58
-              || !primary.text
-              || primary.repeated
-              || languageEvidence(primary.text, language) <= 0
-              || languageEvidence(primary.text, otherLanguage) > 0
-            )
-          )
+        // Reusing encoder KV cache makes dual-decoding fast (~30 ms): always compare both EN & ES on any doubt!
+        const primaryRepaired = repairByLanguage(primary.text, language);
+        const needsAlternative = !isStale && noSpeech < .86 && (
+          clearlyAmbiguous
+          || margin < 3.6
+          || primary.confidence < .68
+          || !primaryRepaired
+          || primary.repeated
+          || languageEvidence(primaryRepaired, language) <= 0
+          || languageEvidence(primaryRepaired, otherLanguage) > 0
         );
 
         let selected = primary;
         let runnerUp;
         let rankGap = Infinity;
         if (needsAlternative) {
-          const altMaxTokens = brief ? Math.min(maxTokens, 18) : maxTokens;
+          const altMaxTokens = brief ? Math.min(maxTokens, 20) : maxTokens;
           const alternative = await decodeFromSot(
             encHidden, prefillOut, otherLanguage, altMaxTokens, shortReply, noSpeech, undefined, undefined,
           );
           if (isStale?.()) return;
           const rank = ({ text, language: lang, confidence, repeated }, penalty = 0) => {
             if (!text || repeated) return -Infinity;
+            const cleaned = repairByLanguage(text, lang);
             const other = lang === 'en' ? 'es' : 'en';
-            const stutter = /^([a-z])[.,]?(?:\s+\1[.,]?)+$/iu.test(text);
-            const continuityBonus = (expectedLanguage && lang === expectedLanguage && margin < 1.75) ? .18 : 0;
+            const stutter = /^([a-z])[.,]?(?:\s+\1[.,]?)+$/iu.test(cleaned);
+            const continuityBonus = (expectedLanguage && lang === expectedLanguage && margin < 2.2) ? .22 : 0;
             return Math.log(Math.max(.001, confidence))
-              + languageEvidence(text, lang)
-              - languageEvidence(text, other) * .85
+              + languageEvidence(cleaned, lang) * 1.15
+              - languageEvidence(cleaned, other) * .95
               + continuityBonus
               - penalty
               - (weakShortReply && stutter ? .75 : 0);
           };
           const primaryRank = rank(primary);
-          const alternativeRank = rank(alternative, margin * (weakShortReply ? .06 : .28));
+          // Cap prior penalty at 0.45 so lexically valid Spanish easily beats English phonetic gibberish ("o la").
+          const altPenalty = Math.min(0.45, margin * (weakShortReply ? .05 : .14));
+          const alternativeRank = rank(alternative, altPenalty);
           if (alternativeRank > primaryRank) {
             selected = alternative;
             runnerUp = primary;
@@ -640,11 +711,11 @@ async function recognizeAudio(
     }
 
     const isSharedReply = /^(?:no|ok|okay|oh|ah|eh)$/u.test(phrase);
-    const languageFromWords = /^(?:yes|yeah|yep|nope|sure|of course|thanks|thank you|thank you very much|thank you so much|you're welcome|no worries|no problem|all set|you're all set|got it|gotcha|sounds good|alright|all right|hello|hi|good morning|good afternoon|good evening|goodbye|bye|excuse me|pardon|pardon me|sorry|please|one moment|just a moment|just a second|hang on|hold on|for here|to go|for here or to go|cash or card|debit or credit)$/u.test(phrase) ? 'en'
-      : /^(?:sí|gracias|muchas gracias|mil gracias|de nada|con gusto|con mucho gusto|para servirle|no pasa nada|no se preocupe|por favor|con permiso|perdón|disculpe|disculpa|hola|buenos días|buen día|buenas tardes|buenas noches|adiós|hasta luego|igualmente|claro|claro que sí|por supuesto|cómo no|perfecto|está bien|de acuerdo|listo|todo listo|ya quedó|ahorita|ahorita vengo|sale|sale pues|ándale|andale|órale|orale|dime|dígame|un momento|para llevar|para comer aquí|(?:me )?(?:entiendes|intiendes)|mentiendes|entiendo|no entiendo|mande)$/u.test(phrase) ? 'es'
+    const languageFromWords = /^(?:yes|yeah|yep|nope|sure|of course|thanks|thank you|thank you very much|thank you so much|you're welcome|no worries|no problem|all set|you're all set|got it|gotcha|sounds good|alright|all right|hello|hel lo|he lo|hi|good morning|good afternoon|good evening|goodbye|bye|excuse me|pardon|pardon me|sorry|please|one moment|just a moment|just a second|hang on|hold on|for here|to go|for here or to go|cash or card|debit or credit)$/u.test(phrase) ? 'en'
+      : /^(?:sí|si|o la|oh la|ola|óla|hóla|holla|hola|gracias|muchas gracias|mil gracias|de nada|con gusto|con mucho gusto|para servirle|no pasa nada|no se preocupe|por favor|con permiso|perdón|disculpe|disculpa|buenos días|buen día|buenas tardes|buenas noches|adiós|a dios|hasta luego|igualmente|claro|claro que sí|por supuesto|cómo no|perfecto|está bien|de acuerdo|listo|todo listo|ya quedó|ahorita|ahorita vengo|sale|sale pues|ándale|andale|órale|orale|dime|dígame|un momento|para llevar|para comer aquí|(?:me )?(?:entiendes|intiendes)|mentiendes|entiendo|no entiendo|mande)$/u.test(phrase) ? 'es'
       : (isSharedReply && expectedLanguage && margin < 1.85 ? expectedLanguage : selected.language);
     const detected = sourceLanguage ?? languageFromWords;
-    const text = detected === 'es' ? correctSpanish(selected.text) : selected.text;
+    const text = repairByLanguage(selected.text, detected);
     const knownWord = languageEvidence(text, detected) > 0 || /^(?:yes|yeah|sí|no|ok|okay|thanks|thank you)$/u.test(phrase);
     const differentReading = runnerUp?.text && !runnerUp.repeated
       && normalized(runnerUp.text) !== phrase && runnerUp.language !== detected;
@@ -654,7 +725,7 @@ async function recognizeAudio(
     if (!sourceLanguage && !isStale && brief) {
       if (!knownWord && selected.confidence < .34) return;
       if (differentReading && rankGap < .34) {
-        const runnerText = runnerUp.language === 'es' ? correctSpanish(runnerUp.text) : runnerUp.text;
+        const runnerText = repairByLanguage(runnerUp.text, runnerUp.language);
         const runnerKnown = languageEvidence(runnerText, runnerUp.language) > 0;
         if (
           expectedLanguage === runnerUp.language
@@ -872,7 +943,7 @@ async function recognizeAudio(
     const rawTrimmed = decoded.replace(/\s+/gu, ' ').trim();
     const text = cleanTranscript(decoded);
     const wasCollapsed = Boolean(text && rawTrimmed.length >= text.length * 1.7);
-    const finalText = language === 'es' && text ? correctSpanish(text) : text;
+    const finalText = text ? repairByLanguage(text, language) : text;
     return {
       text: finalText,
       language,

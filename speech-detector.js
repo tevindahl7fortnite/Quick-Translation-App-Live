@@ -14,7 +14,8 @@ export async function createSpeechDetector(sourceRate) {
   const detector = module._fvad_new();
   if (!detector) throw new Error('Speech detector could not start');
   const buffer = module._malloc(vadSamples * Int16Array.BYTES_PER_ELEMENT);
-  if (!buffer || module._fvad_set_sample_rate(detector, vadRate) !== 0 || module._fvad_set_mode(detector, 2) !== 0) {
+  // Mode 1 (balanced) preserves soft Spanish initial syllables (silent 'h', unaspirated p/t/k) while filtering noise.
+  if (!buffer || module._fvad_set_sample_rate(detector, vadRate) !== 0 || module._fvad_set_mode(detector, 1) !== 0) {
     if (buffer) module._free(buffer);
     module._fvad_free(detector);
     throw new Error('Speech detector could not initialize');
@@ -57,7 +58,7 @@ export async function createSpeechDetector(sourceRate) {
       }
       const rms = Math.sqrt(energy / vadSamples);
       const looksLikeSpeech = module._fvad_process(detector, buffer, vadSamples) === 1;
-      const threshold = Math.min(0.042, Math.max(0.0055, floor * 2.15));
+      const threshold = Math.min(0.036, Math.max(0.0042, floor * 1.95));
       const nearby = rms >= threshold;
       if (!looksLikeSpeech || !nearby) {
         floor = Math.min(0.028, floor * 0.96 + Math.min(rms, Math.max(0.01, floor * 2)) * 0.04);
@@ -71,7 +72,7 @@ export async function createSpeechDetector(sourceRate) {
       hpY = 0;
       module._fvad_reset(detector);
       module._fvad_set_sample_rate(detector, vadRate);
-      module._fvad_set_mode(detector, 2);
+      module._fvad_set_mode(detector, 1);
     },
     dispose() {
       module._free(buffer);

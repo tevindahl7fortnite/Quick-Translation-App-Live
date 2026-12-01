@@ -644,14 +644,14 @@ function captureFrame(session, frame) {
 
   if (!session.frameCount) {
     session.lead.push({ frame, voiced, rms });
-    if (session.lead.length > 22) session.lead.shift();
+    if (session.lead.length > 28) session.lead.shift();
     if (!voiced) return;
     const recentWindow = session.lead.slice(-14);
     const speechFrames = session.lead.slice(-12).filter(block => block.voiced);
-    if (speechFrames.length < 6) return;
+    if (speechFrames.length < 5) return;
     // Reject steady fan/hum drones and brief room clicks by checking loudness modulation across onset.
     const levels = recentWindow.map(block => block.rms);
-    if (Math.max(...levels) < Math.max(0.0001, Math.min(...levels)) * 1.38) return;
+    if (Math.max(...levels) < Math.max(0.0001, Math.min(...levels)) * 1.30) return;
 
     session.frameCount = 0;
     for (const block of session.lead) appendArenaFrame(session, block.frame);
@@ -871,7 +871,10 @@ function previewCaption(session, { isFinalCandidate = false } = {}) {
     ? Math.min(session.frameCount, coveredVoicedFrame + 13)
     : session.frameCount;
   const samples = sliceArenaSamples(session, sliceEnd);
-  const hintLanguage = session.sourceLanguage ?? session.previewLanguage;
+  // Never lock live auto-detect previews to an early language guess — Whisper Base
+  // has a strong English prior on short clips, so re-evaluating on longer audio lets
+  // Spanish speech win cleanly as more syllables arrive.
+  const hintLanguage = session.sourceLanguage;
   const expectedLanguage = hintLanguage ? undefined : expectedReplyLanguage(session);
   const draftTokens = session.lastPreview?.tokens;
   const draftLanguage = session.lastPreview?.language;
@@ -905,9 +908,6 @@ function previewCaption(session, { isFinalCandidate = false } = {}) {
   )
     .then(result => {
       if (result?.text && current === session) {
-        if (!session.sourceLanguage && result.margin >= 1.85) {
-          session.previewLanguage = result.language;
-        }
         const enriched = {
           ...result,
           frameCount: sliceEnd,
@@ -1240,10 +1240,10 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
     const canPromotePreview = Boolean(
       coversAllSpeech
       && bestPreview.confident
-      && (
-        (bestPreview.isFinalCandidate && (bestPreview.confidence >= 0.88 || (!hasNumbers && bestPreview.confidence >= 0.74)))
-        || (!hasNumbers && bestPreview.confidence >= 0.82 && bestPreview.sampleCount >= 14400)
-      ),
+      && bestPreview.isFinalCandidate
+      && bestPreview.sampleCount >= 22400
+      && (Boolean(session.sourceLanguage) || bestPreview.margin >= 3.8)
+      && (bestPreview.confidence >= 0.88 || (!hasNumbers && bestPreview.confidence >= 0.78)),
     );
 
     let result;
@@ -1251,7 +1251,7 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
       result = bestPreview;
     } else {
       cancelCaption();
-      const lockedSource = session.sourceLanguage ?? (bestPreview?.margin >= 3.0 ? bestPreview.language : undefined);
+      const lockedSource = session.sourceLanguage;
       result = await runEngine(
         'recognize',
         {

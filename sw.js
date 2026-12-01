@@ -1,6 +1,6 @@
 import { dataCacheName, legacyQuickTranslationAssets, naturalVoiceAssets, offlineAssets } from './assets.js';
 
-const shellCache = 'easy-translater-shell-v18';
+const shellCache = 'easy-translater-shell-v19';
 const shellFiles = [
   './', './index.html', './style.css', './app.js', './echo-guard.js', './pragmatics.js', './capture.js', './engine-worker.js',
   './engine.js', './models.js', './mel-extractor.js', './assets.js', './offline.js', './manifest.webmanifest',
