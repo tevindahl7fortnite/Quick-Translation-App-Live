@@ -320,16 +320,31 @@ export function createIncrementalMelExtractor(rawMelFilters) {
       cachedSafeFrames = 0;
     }
 
+    // Estimate robust speech peak across 20 ms chunks so an isolated desk tap or mic click
+    // doesn't suppress gain for soft across-the-counter speech.
     let peak = 0;
+    const chunkPeaks = [];
+    const chunkSize = 320;
     const peakStep = sampleLen > 8000 ? 2 : 1;
-    for (let i = 0; i < sampleLen; i += peakStep) {
-      const a = Math.abs(samples[i]);
-      if (a > peak) peak = a;
+    for (let base = 0; base < sampleLen; base += chunkSize) {
+      const end = Math.min(sampleLen, base + chunkSize);
+      let cPeak = 0;
+      for (let i = base; i < end; i += peakStep) {
+        const a = Math.abs(samples[i]);
+        if (a > cPeak) cPeak = a;
+      }
+      if (cPeak > peak) peak = cPeak;
+      if (cPeak > 0.004) chunkPeaks.push(cPeak);
     }
-    // Gently lift soft across-the-counter speech (0.032 <= peak < 0.28, max 3.2x / +10 dB)
-    // without boosting ambient room noise (< 0.032) that would lower Whisper's noSpeech rejection.
-    const logGain = (peak >= 0.032 && peak < 0.28)
-      ? 2 * Math.log(Math.min(3.2, 0.28 / peak)) * INV_LN10
+    let refPeak = peak;
+    if (chunkPeaks.length >= 6) {
+      chunkPeaks.sort((a, b) => a - b);
+      refPeak = chunkPeaks[Math.min(chunkPeaks.length - 1, Math.floor(chunkPeaks.length * 0.94))];
+    }
+    // Gently lift soft across-the-counter speech (0.028 <= refPeak < 0.30, max 3.5x / +10.9 dB)
+    // without boosting ambient room noise (< 0.028) that would lower Whisper's noSpeech rejection.
+    const logGain = (refPeak >= 0.028 && refPeak < 0.30)
+      ? 2 * Math.log(Math.min(3.5, 0.30 / refPeak)) * INV_LN10
       : 0;
 
     let globalMax = -Infinity;

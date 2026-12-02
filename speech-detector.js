@@ -22,6 +22,8 @@ export async function createSpeechDetector(sourceRate) {
   }
 
   let floor = 0.003;
+  let activeStreak = 0;
+  let hangover = 0;
   // 70 Hz 1-pole high-pass filter rejects sub-bass breath pops, wind, and AC rumble before VAD + RMS
   const hpAlpha = 0.973;
   let hpPrevX = 0;
@@ -58,18 +60,34 @@ export async function createSpeechDetector(sourceRate) {
       }
       const rms = Math.sqrt(energy / vadSamples);
       const looksLikeSpeech = module._fvad_process(detector, buffer, vadSamples) === 1;
-      const threshold = Math.min(0.036, Math.max(0.0042, floor * 1.95));
+      const threshold = Math.min(0.034, Math.max(0.0038, floor * 1.9));
       const nearby = rms >= threshold;
-      if (!looksLikeSpeech || !nearby) {
+      const directVoiced = nearby && looksLikeSpeech;
+      let voiced = directVoiced;
+      if (directVoiced) {
+        activeStreak++;
+        if (activeStreak >= 2) hangover = 3; // 60 ms hangover preserves trailing -s/-t/-k consonants & brief stop closures
+      } else {
+        activeStreak = 0;
+        if (hangover > 0 && rms >= Math.max(0.0026, floor * 1.28)) {
+          hangover--;
+          voiced = true;
+        } else {
+          hangover = 0;
+        }
+      }
+      if (!voiced) {
         floor = Math.min(0.028, floor * 0.96 + Math.min(rms, Math.max(0.01, floor * 2)) * 0.04);
       }
       const level = Math.min(1, Math.max(0, (rms - floor * 1.1) / 0.075));
-      return { voiced: nearby && looksLikeSpeech, rms, level };
+      return { voiced, rms, level };
     },
     reset() {
       // libfvad reset restores its default rate and mode.
       hpPrevX = 0;
       hpY = 0;
+      activeStreak = 0;
+      hangover = 0;
       module._fvad_reset(detector);
       module._fvad_set_sample_rate(detector, vadRate);
       module._fvad_set_mode(detector, 1);

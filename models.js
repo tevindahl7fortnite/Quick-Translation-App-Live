@@ -15,8 +15,8 @@ const nonSpeechCue = /(?:\[([^\[\]]+)\]|\(([^()]+)\))/gu;
 const noiseWords = /^(?:(?:background|instrumental|upbeat|soft|loud) )?(?:silence|noise|music|singing|laughter|laughing|applause|cheering|coughing|cough|sighing|breathing|static|wind|inaudible|unintelligible|blank audio|música|ruido|risa|risas|aplausos|silencio|tos|suspiro|ininteligible|inaudible)$/iu;
 const boilerplateHallucination = /^(?:thanks? (?:you )?for watching(?:[,!.\s].*)?$|thank you (?:very|so) much for watching[.!]?|(?:please )?(?:like and )?subscribe[.!]?|subt[íi]tulos (?:(?:realizados|creados) )?(?:por|en)\b.*|amara\.org.*|gracias por ver(?: el video)?[.!]?|(?:no olvides suscribirte|¡?suscr[íi]bete\b).*|captioned by\b.*|transcribed by\b.*)$/iu;
 const trailingWatermark = /\s*(?:subt[íi]tulos (?:(?:realizados|creados) )?(?:por|en)\b.*|gracias por ver(?: el video)?[.!]?|thanks? (?:you )?for watching[.!]?)$/iu;
-const spanishMarkers = /[¿¡ñáéíóúü]|\b(?:talla|gracias|quiero|quisiera|puedo|puede|puedes|tiene|tienen|por|para|una|uno|unos|unas|usted|ustedes|hola|entiend(?:o|e|es|en|a|as)|tienda|probador(?:es)?|cuanto|cuánto|cuesta|cuestan|vale|precio|recibo|devolver|cambiar|cambio|feria|grande|pequen[oa]|pequeñ[oa]|mediana|mediano|chica|chico|bolsa|efectivo|tarjeta|debito|débito|credito|crédito|dolar(?:es)?|peso(?:s)?|disculpe|disculpa|perdon|perdón|permiso|ayuda|ayudar|favor|nada|buenos|buenas|claro|listo|esto|esta|este|eso|donde|dónde|cuando|cuándo|como|cómo|quien|quién|cual|cuál|quince|cincuenta|veinte|treinta|cuarenta|cien|llevo|llevar|descuento|baño|bano|agua|cuenta|mesa|comida|menú|menu|picante|receta|cita|farmacia|medicina|intoxicad[oa]|alergia|alérgico|salida|entrada|derecha|izquierda|calle|hotel|aeropuerto|boleto|maleta|llave|hora|hoy|mañana|ayer|dinero|número|numero|teléfono|telefono|necesito|necesita|busco|regala|regalas|parquear|checar|biles|troca|ahorita|mande|ándale|andale|órale|orale|dime|dígame|digame|servirle|quedó|quedo|habla|hablas|español|espanol|inglés|ingles|momento|espera|aquí|aqui|allí|alli|más|mas|menos|muy|todo|todos|bien|mal|sí)\b/iu;
-const englishMarkers = /\b(?:the|you|your|yours|this|that|these|those|have|has|had|where|what|when|which|who|how|much|many|please|would|could|should|can|will|need|want|looking|like|receipt|prescription|appointment|allergy|allergic|spicy|return|exchange|refund|size|small|medium|large|larger|smaller|fitting|room|rooms|bathroom|restroom|water|table|check|menu|bill|paid|pay|tap|insert|swipe|pin|dollars|cents|cash|card|credit|debit|bag|total|price|cost|change|money|help|thank|thanks|sorry|excuse|pardon|welcome|worries|gotcha|alright|stock|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|hundred|understand|speak|english|spanish|days|intended|today|tomorrow|yesterday|street|hotel|airport|ticket|phone|number|moment|second|wait|hang|hold|here|there|good|morning|afternoon|evening|night|hello|yes)\b/iu;
+const spanishMarkers = /[¿¡ñáéíóúü]|\b(?:el|la|los|las|un|una|unos|unas|del|al|es|son|está|están|estoy|estamos|era|fue|hay|tengo|tienes|tiene|tienen|tenemos|voy|va|vas|vamos|van|hago|hace|hacen|me|te|se|le|les|nos|lo|mi|mis|tu|tus|su|sus|en|con|sin|sobre|entre|hasta|desde|hacia|pero|porque|aunque|qué|quién|quienes|cuál|cuáles|cómo|dónde|cuándo|cuánto|cuántos|cuántas|muy|más|menos|ya|todavía|aquí|acá|allá|ahí|allí|algo|alguien|nadie|nunca|siempre|también|tampoco|talla|gracias|quiero|quisiera|puedo|puede|puedes|por|para|usted|ustedes|hola|entiend(?:o|e|es|en|a|as)|tienda|probador(?:es)?|cuanto|cuesta|cuestan|vale|precio|recibo|devolver|cambiar|cambio|feria|grande|pequen[oa]|pequeñ[oa]|mediana|mediano|chica|chico|bolsa|efectivo|tarjeta|debito|débito|credito|crédito|dolar(?:es)?|peso(?:s)?|disculpe|disculpa|perdon|perdón|permiso|ayuda|ayudar|favor|nada|buenos|buenas|claro|listo|esto|esta|este|eso|donde|cuando|como|quien|cual|quince|cincuenta|veinte|treinta|cuarenta|cien|llevo|llevar|descuento|baño|bano|agua|cuenta|mesa|comida|menú|menu|picante|receta|cita|farmacia|medicina|intoxicad[oa]|alergia|alérgico|salida|entrada|derecha|izquierda|calle|hotel|aeropuerto|boleto|maleta|llave|hora|hoy|mañana|ayer|dinero|número|numero|teléfono|telefono|necesito|necesita|busco|regala|regalas|parquear|checar|biles|troca|ahorita|mande|ándale|andale|órale|orale|dime|dígame|digame|servirle|quedó|quedo|habla|hablas|español|espanol|inglés|ingles|momento|espera|espere|todo|todos|bien|mal|sí|[a-záéíóúñ]{3,}(?:ción|sión|mente|ando|iendo))\b/iu;
+const englishMarkers = /\b(?:the|and|but|for|with|from|about|into|over|after|under|between|without|you|your|yours|yourself|i'm|i'd|i'll|i've|you're|you've|you'll|we're|they're|it's|that's|what's|where's|how's|there's|here's|who's|don't|doesn't|didn't|can't|couldn't|won't|wouldn't|shouldn't|isn't|aren't|wasn't|weren't|haven't|hasn't|this|that|these|those|is|are|am|was|were|been|being|have|has|had|do|does|did|doing|where|what|when|which|who|why|how|much|many|some|any|every|other|another|please|would|could|should|can|will|might|must|need|needs|needed|want|wants|wanted|looking|look|like|take|give|get|got|make|know|think|see|come|going|went|my|our|ours|their|theirs|his|her|hers|its|we|us|they|them|he|him|she|not|just|really|very|too|also|still|already|right|left|back|away|down|out|off|only|receipt|prescription|appointment|allergy|allergic|spicy|return|exchange|refund|size|small|medium|large|larger|smaller|fitting|room|rooms|bathroom|restroom|water|table|check|menu|bill|paid|pay|tap|insert|swipe|pin|dollars|cents|cash|card|credit|debit|bag|total|price|cost|change|money|help|thank|thanks|sorry|excuse|pardon|welcome|worries|gotcha|alright|stock|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|hundred|understand|speak|english|spanish|days|intended|today|tomorrow|yesterday|street|hotel|airport|ticket|phone|number|moment|second|wait|hang|hold|here|there|good|morning|afternoon|evening|night|hello|yes|yeah|nope|sure|okay)\b/iu;
 const translations = new Map();
 let library;
 let recognition;
@@ -199,7 +199,7 @@ function probAt(data, offset, len, targetIdx) {
   return Math.exp(targetVal - peak) / total;
 }
 
-function fastArgmaxLogProb(data, offset, len, isFirst, rt) {
+function fastArgmaxLogProb(data, offset, len, isFirst, rt, generated) {
   const suppress = rt.suppressTokens;
   for (let i = 0; i < suppress.length; i++) data[offset + suppress[i]] = -Infinity;
   if (isFirst) {
@@ -207,6 +207,32 @@ function fastArgmaxLogProb(data, offset, len, isFirst, rt) {
     for (let i = 0; i < begin.length; i++) data[offset + begin[i]] = -Infinity;
   }
   for (let i = rt.eosId + 1; i < len; i++) data[offset + i] = -Infinity;
+
+  // Prevent Whisper greedy decoding from wrapping back to t=0 and repeating phrases 2-3x:
+  // 1) Block exact repeated 3-grams (no_repeat_ngram_size = 3)
+  // 2) Penalize immediate 1-token stutter or restarting generated[0] right after punctuation
+  if (generated?.length >= 1) {
+    const n = generated.length;
+    const prev1 = generated[n - 1];
+    if (prev1 >= 0 && prev1 < rt.eosId) {
+      data[offset + prev1] -= 3.0;
+    }
+    if (n >= 2) {
+      const prev2 = generated[n - 2];
+      const firstTok = generated[0];
+      if (firstTok >= 0 && firstTok < rt.eosId && (n === 2 || prev1 < 256)) {
+        data[offset + firstTok] -= 2.8;
+      }
+      if (n >= 3) {
+        for (let k = 0; k <= n - 3; k++) {
+          if (generated[k] === prev2 && generated[k + 1] === prev1) {
+            const banned = generated[k + 2];
+            if (banned >= 0 && banned < rt.eosId) data[offset + banned] = -Infinity;
+          }
+        }
+      }
+    }
+  }
 
   let bestIdx = 0;
   let bestVal = data[offset];
@@ -371,16 +397,13 @@ export function repairByLanguage(text, language) {
 }
 
 /**
- * Prepends 240 ms of clean zero-padded lead-in silence when audio starts abruptly or is a short clip,
- * preventing Whisper's Conv1D edge reflection from smearing initial phonemes ("Hola" -> "o la").
+ * Prepends 240 ms of clean zero-padded lead-in silence with an 8 ms raised-cosine fade-in,
+ * preventing Whisper's Conv1D edge reflection from smearing initial phonemes ("Hola" -> "o la")
+ * while keeping every streaming slice a bit-exact prefix extension for incremental mel caching.
  */
 export function padAudioForWhisper(samples) {
   if (!samples?.length) return samples;
-  const checkLen = Math.min(samples.length, 1600); // first 100 ms
-  let energy = 0;
-  for (let i = 0; i < checkLen; i++) energy += samples[i] * samples[i];
-  const openingRms = Math.sqrt(energy / checkLen);
-  if (samples.length > 40000 && openingRms < 0.008) return samples;
+  if (samples.length > 440000) return samples;
 
   const leadPad = 3840; // 240 ms @ 16 kHz
   const out = new Float32Array(leadPad + samples.length);
@@ -408,17 +431,20 @@ export function hasRepeatedPhrase(text, shortClip) {
 const spanishDiacritics = /[¿¡ñáéíóúü]/gu;
 const spanishMarkersGlobal = new RegExp(spanishMarkers.source, 'giu');
 const englishMarkersGlobal = new RegExp(englishMarkers.source, 'giu');
+const englishContraction = /\b(?:i'm|i'd|i'll|i've|you're|we're|they're|it's|that's|what's|where's|how's|there's|don't|doesn't|didn't|can't|couldn't|won't|wouldn't|isn't|aren't|wasn't)\b/giu;
 
 export function languageEvidence(text, language) {
+  if (!text) return 0;
   if (language === 'es') {
-    const hits = (text.match(spanishMarkersGlobal)?.length ?? 0)
-      + (text.match(spanishDiacritics)?.length ? 1 : 0);
+    const diacritics = text.match(spanishDiacritics)?.length ?? 0;
+    const hits = (text.match(spanishMarkersGlobal)?.length ?? 0) + (diacritics ? 1 : 0);
     if (!hits) return 0;
-    return hits >= 3 ? .42 : hits === 2 ? .34 : .24;
+    return hits >= 4 ? .56 : hits === 3 ? .46 : hits === 2 ? .35 : .24;
   }
-  const hits = text.match(englishMarkersGlobal)?.length ?? 0;
+  const contractions = text.match(englishContraction)?.length ?? 0;
+  const hits = (text.match(englishMarkersGlobal)?.length ?? 0) + contractions;
   if (!hits) return 0;
-  return hits >= 3 ? .42 : hits === 2 ? .34 : .24;
+  return hits >= 4 ? .56 : hits === 3 ? .46 : hits === 2 ? .35 : .24;
 }
 
 export async function recognize(
@@ -427,12 +453,27 @@ export async function recognize(
 ) {
   const [lib, speech] = await Promise.all([transformers(), warmRecognition()]);
   const framed = padAudioForWhisper(samples);
-  const initialPadding = (isStale && !isFinalCandidate)
-    ? (framed.length < 24000 ? Math.max(8000, 32000 - framed.length) : 8000)
-    : (framed.length <= 36000 ? Math.max(19200, 51200 - framed.length) : 14400);
+  const isLivePreview = Boolean(isStale) && !isFinalCandidate;
+  // Crucial Whisper attention-sink preservation:
+  // Whisper's encoder & decoder cross-attention were trained on 30s windows full of trailing silent
+  // attention sinks. Truncating below 8s-12s starves P(<|endoftext|>) (causing 2-3x phrase repeats)
+  // and distorts <|startoftranscript|> EN/ES language logits.
+  // Mel extraction skips zero-padded frames in O(1), so 8s (live) / 12s (final) stays fast and crisp.
+  const initialPadding = isLivePreview
+    ? Math.max(64000, 128000 - framed.length)
+    : Math.max(96000, 192000 - framed.length);
   return recognizeAudio(
     framed,
-    { isStale, onText, sourceLanguage, expectedLanguage, draftTokens, draftLanguage, isFinalCandidate },
+    {
+      isStale,
+      onText,
+      sourceLanguage,
+      expectedLanguage,
+      draftTokens,
+      draftLanguage,
+      isFinalCandidate,
+      rawSampleCount: samples?.length ?? framed.length,
+    },
     lib,
     speech,
     initialPadding,
@@ -442,7 +483,7 @@ export async function recognize(
 
 async function recognizeAudio(
   samples,
-  { isStale, onText, sourceLanguage, expectedLanguage, draftTokens, draftLanguage, isFinalCandidate },
+  { isStale, onText, sourceLanguage, expectedLanguage, draftTokens, draftLanguage, isFinalCandidate, rawSampleCount },
   lib,
   speech,
   padding,
@@ -451,6 +492,9 @@ async function recognizeAudio(
   const { Tensor } = lib;
   const rt = speech._fast;
   if (isStale?.()) return;
+
+  const actualSamples = rawSampleCount ?? samples.length;
+  const isLivePreview = Boolean(isStale) && !isFinalCandidate;
 
   const maxLength = shortEncoder
     ? Math.min(480000, Math.ceil((samples.length + padding) / 320) * 320)
@@ -481,10 +525,11 @@ async function recognizeAudio(
   try {
     if (isStale?.()) return;
 
-    const maxTokens = (isStale && !isFinalCandidate)
-      ? Math.min(56, Math.max(18, Math.ceil((samples.length / 16000) * 11) + 8))
-      : Math.min(128, Math.max(24, Math.ceil((samples.length / 16000) * 14) + 12));
-    const shortReplyClip = samples.length <= 32000;
+    const speechSec = actualSamples / 16000;
+    const maxTokens = isLivePreview
+      ? Math.min(48, Math.max(8, Math.ceil(speechSec * 8.5) + 5))
+      : Math.min(112, Math.max(10, Math.ceil(speechSec * 9.5) + 7));
+    const shortReplyClip = actualSamples <= 32000;
 
     // Fast path when spoken language is fixed or locked: single prefill with optional self-speculative draft tokens.
     if (sourceLanguage) {
@@ -507,9 +552,9 @@ async function recognizeAudio(
 
       const noSpeech = probAt(prefillOut.logits.data, 0, rt.vocabSize, noSpeechId);
       const shortReply = shortReplyClip && noSpeech < .55;
-      const canRetryShort = shortEncoder && !isStale && shortReply && isInitial;
+      const canRetryShort = shortEncoder && !isLivePreview && shortReply && isInitial;
       if (noSpeech > .95) {
-        if (canRetryShort) retryPadding = 128000;
+        if (canRetryShort) retryPadding = 192000;
         else return undefined;
       } else {
         let seedTokens = [];
@@ -583,66 +628,69 @@ async function recognizeAudio(
       const supportedLanguage = (Math.exp(englishScore - langPeak) + Math.exp(spanishScore - langPeak)) / langTotal;
       const noSpeech = probAt(sotLogits, 0, rt.vocabSize, noSpeechId);
       const shortReply = shortReplyClip && noSpeech < .55;
-      const canRetryShort = shortEncoder && !isStale && shortReply && isInitial;
+      const canRetryShort = shortEncoder && !isLivePreview && shortReply && isInitial;
 
       if (supportedLanguage < (shortReply ? .05 : .10) || noSpeech > .95) {
-        if (canRetryShort) retryPadding = 128000;
+        if (canRetryShort) retryPadding = 192000;
         else return undefined;
       } else {
-        // Compensate gently for Whisper Base's 40:1 English-vs-Spanish training prior so Spanish isn't drowned out.
-        const adjustedSpanish = spanishScore + 0.85;
+        // With 8s-12s attention-sink padding restored, Whisper's language head is well-calibrated;
+        // apply only a gentle short-clip prior nudge so neither English nor Spanish dominates unfairly.
+        const spanishPrior = actualSamples < 28800 ? 0.28 : 0.12;
+        const adjustedSpanish = spanishScore + spanishPrior;
         const language = adjustedSpanish > englishScore ? 'es' : 'en';
         const otherLanguage = language === 'en' ? 'es' : 'en';
         const margin = Math.abs(englishScore - adjustedSpanish);
         const weakShortReply = shortReply && supportedLanguage < .5;
-        const brief = samples.length <= 36000;
-        const clearlyAmbiguous = !isStale && (margin < 2.1 || weakShortReply);
+        const brief = actualSamples <= 36000;
+        const holdStreamUntilVerified = margin < 2.2 || weakShortReply;
 
         const primaryDraft = (!draftLanguage || draftLanguage === language) ? safeDraft : undefined;
         const primary = await decodeFromSot(
           encHidden, prefillOut, language, maxTokens, shortReply, noSpeech,
-          !clearlyAmbiguous ? onText : undefined, primaryDraft,
+          !holdStreamUntilVerified ? onText : undefined, primaryDraft,
         );
         if (isStale?.()) return;
 
-        // Reusing encoder KV cache makes dual-decoding fast (~30 ms): always compare both EN & ES on any doubt!
+        // Reusing encoder KV cache makes dual-decoding fast (~20-30 ms):
+        // verify both EN & ES on final turns, final candidates, AND ambiguous live previews!
         const primaryRepaired = repairByLanguage(primary.text, language);
-        const needsAlternative = !isStale && noSpeech < .86 && (
-          clearlyAmbiguous
-          || margin < 3.6
-          || primary.confidence < .68
-          || !primaryRepaired
-          || primary.repeated
-          || languageEvidence(primaryRepaired, language) <= 0
-          || languageEvidence(primaryRepaired, otherLanguage) > 0
+        const ownEv = languageEvidence(primaryRepaired, language);
+        const otherEv = languageEvidence(primaryRepaired, otherLanguage);
+        const needsAlternative = noSpeech < .86 && (
+          isLivePreview
+            ? (margin < 1.85 || primary.confidence < .60 || !primaryRepaired || otherEv > ownEv)
+            : (holdStreamUntilVerified || margin < 3.4 || primary.confidence < .76 || !primaryRepaired || primary.repeated || ownEv <= 0 || otherEv > 0)
         );
 
         let selected = primary;
         let runnerUp;
         let rankGap = Infinity;
         if (needsAlternative) {
-          const altMaxTokens = brief ? Math.min(maxTokens, 20) : maxTokens;
+          const altMaxTokens = isLivePreview
+            ? Math.min(maxTokens, 16)
+            : (brief ? Math.min(maxTokens, 24) : maxTokens);
           const alternative = await decodeFromSot(
             encHidden, prefillOut, otherLanguage, altMaxTokens, shortReply, noSpeech, undefined, undefined,
           );
           if (isStale?.()) return;
-          const rank = ({ text, language: lang, confidence, repeated }, penalty = 0) => {
+          const rank = ({ text, language: lang, confidence, repeated }) => {
             if (!text || repeated) return -Infinity;
             const cleaned = repairByLanguage(text, lang);
             const other = lang === 'en' ? 'es' : 'en';
             const stutter = /^([a-z])[.,]?(?:\s+\1[.,]?)+$/iu.test(cleaned);
-            const continuityBonus = (expectedLanguage && lang === expectedLanguage && margin < 2.2) ? .22 : 0;
-            return Math.log(Math.max(.001, confidence))
-              + languageEvidence(cleaned, lang) * 1.15
-              - languageEvidence(cleaned, other) * .95
+            const acousticDelta = lang === 'es' ? (adjustedSpanish - englishScore) : (englishScore - adjustedSpanish);
+            const acousticBonus = Math.max(-0.52, Math.min(0.52, acousticDelta * 0.18));
+            const continuityBonus = (expectedLanguage && lang === expectedLanguage && margin < 2.0) ? .18 : 0;
+            return Math.log(Math.max(.005, confidence)) * 1.15
+              + acousticBonus
+              + languageEvidence(cleaned, lang) * 1.30
+              - languageEvidence(cleaned, other) * 1.10
               + continuityBonus
-              - penalty
-              - (weakShortReply && stutter ? .75 : 0);
+              - (stutter ? .80 : 0);
           };
           const primaryRank = rank(primary);
-          // Cap prior penalty at 0.45 so lexically valid Spanish easily beats English phonetic gibberish ("o la").
-          const altPenalty = Math.min(0.45, margin * (weakShortReply ? .05 : .14));
-          const alternativeRank = rank(alternative, altPenalty);
+          const alternativeRank = rank(alternative);
           if (alternativeRank > primaryRank) {
             selected = alternative;
             runnerUp = primary;
@@ -656,7 +704,12 @@ async function recognizeAudio(
 
         const outcome = finalizeSelection(selected, runnerUp, rankGap, noSpeech, shortReply, weakShortReply, canRetryShort, margin);
         if (outcome?.retryPadding) retryPadding = outcome.retryPadding;
-        else return outcome;
+        else {
+          if (holdStreamUntilVerified && onText && outcome?.text && !isStale?.()) {
+            onText({ text: outcome.text, language: outcome.language });
+          }
+          return outcome;
+        }
       }
     }
   } finally {
@@ -665,7 +718,14 @@ async function recognizeAudio(
   }
 
   if (retryPadding) {
-    return recognizeAudio(samples, { sourceLanguage, expectedLanguage }, lib, speech, retryPadding, false);
+    return recognizeAudio(
+      samples,
+      { sourceLanguage, expectedLanguage, rawSampleCount: actualSamples },
+      lib,
+      speech,
+      retryPadding,
+      false,
+    );
   }
 
   function verifySpeculativeBatch(logitsData, basePos, draft, maxTokens, rt) {
@@ -694,18 +754,18 @@ async function recognizeAudio(
   function finalizeSelection(selected, runnerUp, rankGap, noSpeech, shortReply, weakShortReply, canRetryShort, margin) {
     const garbled = /^([b-hj-z])(?:[.,]?\s+\1)*[.,]?$/iu.test(selected.text);
     if (canRetryShort && (!selected.text || selected.repeated || garbled)) {
-      return { retryPadding: selected.repeated ? 192000 : 128000 };
+      return { retryPadding: 192000 };
     }
-    if (selected.repeated && !shortReply && !isStale && shortEncoder
-      && isInitial && samples.length < 160000) {
-      return { retryPadding: 128000 };
+    if (selected.repeated && !shortReply && !isLivePreview && shortEncoder
+      && isInitial && actualSamples < 160000) {
+      return { retryPadding: 192000 };
     }
     if (!selected.text || selected.repeated || (garbled && weakShortReply && !sourceLanguage)
       || (noSpeech > .72 && selected.confidence < .42)) return;
 
     const phrase = normalized(selected.text);
     // Reject phantom Whisper hallucinations ("Thank you.", "Gracias.", "Bye.") on brief coughs/bumps.
-    if (samples.length < 22000 && noSpeech > .58 && selected.confidence < .52
+    if (actualSamples < 22000 && noSpeech > .58 && selected.confidence < .52
       && /^(?:thank you|thanks|gracias|you|bye)$/iu.test(phrase)) {
       return;
     }
@@ -719,10 +779,10 @@ async function recognizeAudio(
     const knownWord = languageEvidence(text, detected) > 0 || /^(?:yes|yeah|sí|no|ok|okay|thanks|thank you)$/u.test(phrase);
     const differentReading = runnerUp?.text && !runnerUp.repeated
       && normalized(runnerUp.text) !== phrase && runnerUp.language !== detected;
-    const brief = samples.length <= 24000;
+    const brief = actualSamples <= 24000;
     // Hands-free counter resolution: never block conversation with a tap-to-confirm modal.
     // Use turn-alternation context + lexical evidence to pick the stronger reading, or drop pure noise.
-    if (!sourceLanguage && !isStale && brief) {
+    if (!sourceLanguage && !isLivePreview && brief) {
       if (!knownWord && selected.confidence < .34) return;
       if (differentReading && rankGap < .34) {
         const runnerText = repairByLanguage(runnerUp.text, runnerUp.language);
@@ -749,7 +809,7 @@ async function recognizeAudio(
       confidence: selected.confidence,
       margin,
       tokens: selected.tokens,
-      confident: !selected.repeated && selected.confidence >= .70 && (Boolean(sourceLanguage) || margin >= 2.2) && knownWord,
+      confident: !selected.repeated && selected.confidence >= .70 && (Boolean(sourceLanguage) || margin >= 1.9) && knownWord,
     };
   }
 
@@ -817,16 +877,43 @@ async function recognizeAudio(
     let loopSpan = hasTokenLoop(generated);
     let lastPublished = '';
     let tokensSinceEmit = 0;
-    const canStream = Boolean(publish && noSpeech < (isStale ? .80 : .62));
+    const canStream = Boolean(publish && noSpeech < (isLivePreview ? .80 : .62));
+
+    const trimWraparoundIfRepeated = () => {
+      if (generated.length < 3) return false;
+      const raw = speech.tokenizer.decode(generated, { skip_special_tokens: true }).replace(/\s+/gu, ' ').trim();
+      if (!raw) return false;
+      const collapsed = collapseRepeatedPhrases(raw);
+      const normCol = normalized(collapsed);
+      const normRaw = normalized(raw);
+      if (!collapsed || raw.length < collapsed.length + 3 || normRaw === normCol) return false;
+      const rawWordCount = normRaw.split(/\s+/u).filter(Boolean).length;
+      const colWordCount = normCol.split(/\s+/u).filter(Boolean).length;
+      // Require either a 1-word whole-utterance repeat ("Hola. Hola.") or 2+ repeated words before halting decode,
+      // so a real second sentence ("How much is this? How about that?") isn't halted on its first word.
+      if (colWordCount >= 2 && rawWordCount < colWordCount + 2 && !/[.!?]$/u.test(raw)) return false;
+      for (let k = generated.length - 1; k >= 1; k--) {
+        const sub = speech.tokenizer.decode(generated.slice(0, k), { skip_special_tokens: true }).replace(/\s+/gu, ' ').trim();
+        if (sub === collapsed || (normalized(sub) === normCol && sub.length <= collapsed.length + 1)) {
+          generated.length = k;
+          tokenLogProbs.length = k;
+          return true;
+        }
+      }
+      return false;
+    };
 
     const emitPartial = (force = false) => {
       if (!canStream || !generated.length) return;
       if (!force && generated.length > 1 && ++tokensSinceEmit < 2) return;
       tokensSinceEmit = 0;
       const partial = cleanTranscript(speech.tokenizer.decode(generated, { skip_special_tokens: true }));
-      if (partial && partial !== lastPublished) {
-        lastPublished = partial;
-        publish({ text: language === 'es' ? correctSpanish(partial) : partial, language });
+      if (partial) {
+        const repaired = repairByLanguage(partial, language);
+        if (repaired && repaired !== lastPublished) {
+          lastPublished = repaired;
+          publish({ text: repaired, language });
+        }
       }
     };
 
@@ -856,6 +943,7 @@ async function recognizeAudio(
 
           loopSpan = hasTokenLoop(generated);
           if (loopSpan) break;
+          if (generated.length >= 4 && trimWraparoundIfRepeated()) break;
 
           emitPartial(false);
 

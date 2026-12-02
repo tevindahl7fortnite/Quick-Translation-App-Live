@@ -8,6 +8,9 @@ class MicrophoneCapture extends AudioWorkletProcessor {
   buffer = new Float32Array(320);
   offset = 0;
   useFilter = sampleRate > 16800;
+  hpAlpha = Math.exp((-2 * Math.PI * 55) / sampleRate);
+  hpPrevX = 0;
+  hpY = 0;
   b0 = 1;
   b1 = 0;
   b2 = 0;
@@ -36,11 +39,15 @@ class MicrophoneCapture extends AudioWorkletProcessor {
   process(inputs) {
     const channel = inputs[0]?.[0];
     if (!channel) return true;
-    const { useFilter, b0, b1, b2, a1, a2, ratio } = this;
-    let { z1, z2, remaining, sum, offset, buffer } = this;
+    const { useFilter, hpAlpha, b0, b1, b2, a1, a2, ratio } = this;
+    let { hpPrevX, hpY, z1, z2, remaining, sum, offset, buffer } = this;
 
     for (let i = 0; i < channel.length; i++) {
-      let sample = channel[i];
+      const raw = channel[i];
+      // 55 Hz 1-pole high-pass removes DC offset, counter thumps, and sub-bass HVAC rumble
+      hpY = hpAlpha * (hpY + raw - hpPrevX);
+      hpPrevX = raw;
+      let sample = hpY;
       if (useFilter) {
         const filtered = b0 * sample + z1;
         z1 = b1 * sample - a1 * filtered + z2;
@@ -65,6 +72,8 @@ class MicrophoneCapture extends AudioWorkletProcessor {
       }
     }
 
+    this.hpPrevX = hpPrevX;
+    this.hpY = hpY;
     this.z1 = z1;
     this.z2 = z2;
     this.remaining = remaining;

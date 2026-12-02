@@ -66,32 +66,48 @@ export function isSpeakerEchoBleed({ text, language, onsetAt, lastSpoken }) {
   return false;
 }
 
+const NATURAL_DOUBLE_EMPHASIS = /^(?:si|no|yes|yeah|wait|espera|espere|ok|okay|claro|bueno|ya|bye|adios|chao|please|sorry|perdon)$/u;
+
 /**
  * Collapses accidental Whisper 2x/3x+ verbatim sentence, clause, and tail-stutter loops
+ * (including in-flight partial wraparound repeats during live streaming)
  * while preserving natural 2x single-word human emphasis ("Sí, sí.", "No, no.", "Wait, wait.").
  */
 export function collapseRepeatedPhrases(rawText) {
   let text = (rawText ?? '').replace(/\s+/gu, ' ').trim();
   if (!text) return '';
 
-  // 1. Deduplicate consecutive identical sentences AND trailing clause echoes
-  //    (e.g. "Buenos días. Buenos días." -> "Buenos días."
-  //     and "Disculpe, ¿me puede ayudar? ¿Me puede ayudar?" -> "Disculpe, ¿me puede ayudar?")
+  // 1. Deduplicate consecutive identical sentences, trailing clause echoes, AND in-flight wraparound prefixes
+  //    (e.g. "Hola. Hola." -> "Hola.", "Buenos días. Buenos días." -> "Buenos días.",
+  //     "Where is the bathroom? Where is" -> "Where is the bathroom?")
   const sentenceParts = text.match(/[^.!?]+[.!?]+|[^.!?]+$/gu);
   if (sentenceParts && sentenceParts.length >= 2) {
     const deduped = [];
-    for (const rawPart of sentenceParts) {
-      const part = rawPart.trim();
+    for (let idx = 0; idx < sentenceParts.length; idx++) {
+      const part = sentenceParts[idx].trim();
       if (!part) continue;
       const normCurr = normalizeComparable(part);
-      const prev = deduped.length ? normalizeComparable(deduped[deduped.length - 1]) : '';
+      const prevRaw = deduped.length ? deduped[deduped.length - 1] : '';
+      const prev = prevRaw ? normalizeComparable(prevRaw) : '';
       const wordCount = normCurr ? normCurr.split(' ').length : 0;
       if (normCurr && prev) {
         if (normCurr === prev) {
-          const prevPrev = deduped.length >= 2 ? normalizeComparable(deduped[deduped.length - 2]) : '';
-          if (wordCount >= 2 || normCurr === prevPrev) continue;
-        } else if (wordCount >= 2 && prev.endsWith(' ' + normCurr)) {
+          // Separate sentence-punctuated duplicates ("Hola. Hola.", "Thank you. Thank you.") are always Whisper loops.
           continue;
+        }
+        if (wordCount >= 2 && prev.endsWith(' ' + normCurr)) {
+          continue;
+        }
+        // In-flight live streaming wraparound: trailing unpunctuated fragment repeating the start of the completed sentence
+        const isLastUnpunctuated = idx === sentenceParts.length - 1 && !/[.!?]$/u.test(part) && /[.!?]$/u.test(prevRaw);
+        if (isLastUnpunctuated) {
+          const prevWords = prev.split(' ');
+          if (
+            (wordCount >= 2 && prev.startsWith(normCurr + ' '))
+            || (wordCount === 1 && prevWords.length >= 2 && normCurr.length >= 3 && prevWords[0] === normCurr)
+          ) {
+            continue;
+          }
         }
       }
       deduped.push(part);
@@ -101,6 +117,17 @@ export function collapseRepeatedPhrases(rawText) {
 
   // 2. Collapse unpunctuated or comma-joined repeated phrases & tail loops
   let tokens = text.split(/\s+/u).filter(Boolean);
+  if (tokens.length === 2) {
+    const w0 = normToken(tokens[0]);
+    const w1 = normToken(tokens[1]);
+    if (w0 && w0 === w1 && !NATURAL_DOUBLE_EMPHASIS.test(w0)) {
+      const endPunct = tokens[1].match(/[.!?]+$/u)?.[0] ?? '';
+      let single = tokens[0].replace(/[,;:—–-]+$/u, '');
+      if (endPunct && !/[.!?]$/u.test(single)) single += endPunct;
+      return single;
+    }
+    return text;
+  }
   if (tokens.length < 3) return text;
 
   let changed = true;

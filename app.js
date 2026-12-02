@@ -1,3 +1,4 @@
+import { appVersion } from './assets.js';
 import { runEngine, cancelCaption, resetEngine } from './engine.js';
 import { isSpeakerEchoBleed } from './echo-guard.js';
 import { prepareTextForSpeech } from './natural-voice.js';
@@ -58,6 +59,8 @@ const settingsDrawer = document.querySelector('#settings-drawer');
 const voiceGrid = document.querySelector('#voice-grid');
 const voiceSampleBtn = document.querySelector('#voice-sample');
 const voiceSampleLabel = document.querySelector('#voice-sample-label');
+const appVersionBadge = document.querySelector('#app-version');
+if (appVersionBadge) appVersionBadge.textContent = appVersion;
 const review = document.querySelector('#turn-review');
 const reviewChoices = document.querySelector('#review-choices');
 const retryTurn = document.querySelector('#retry-turn');
@@ -679,14 +682,14 @@ function captureFrame(session, frame) {
     session.lastVoicedFrame = session.frameCount;
   }
 
-  const endSilence = session.voiceTime < 1.1 ? 0.38 : 0.46;
+  const endSilence = session.voiceTime < 0.85 ? 0.46 : 0.54;
   const totalSec = session.frameCount * frameSeconds;
   if (session.quietTime < endSilence && totalSec < 25) {
     if (session.warmReady && !captionJob && totalSec <= 23.5) {
-      if (session.quietTime < 0.18 && session.voiceTime >= session.nextCaption) {
+      if (session.quietTime < 0.22 && session.voiceTime >= session.nextCaption) {
         previewCaption(session, { isFinalCandidate: false });
       } else if (
-        session.quietTime >= 0.18
+        session.quietTime >= 0.22
         && session.voiceTime >= 0.18
         && (!session.lastPreview
           || session.lastPreview.coveredVoicedFrame < session.lastVoicedFrame
@@ -708,7 +711,7 @@ function captureFrame(session, frame) {
   caption.dataset.streaming = 'false';
   playTurnCue(session.context, 'captured');
   // Keep MediaStreamTrack enabled so iOS Safari's hardware Acoustic Echo Canceller stays converged across playback.
-  const keepFrames = Math.min(session.frameCount, session.lastVoicedFrame + 13);
+  const keepFrames = Math.min(session.frameCount, session.lastVoicedFrame + 18);
   const finalSamples = sliceArenaSamples(session, keepFrames);
   const lastVoicedFrame = session.lastVoicedFrame;
   const cachedPreview = session.lastPreview;
@@ -868,7 +871,7 @@ function previewCaption(session, { isFinalCandidate = false } = {}) {
   const coveredVoicedFrame = session.lastVoicedFrame;
   const startedVoiceTime = session.voiceTime;
   const sliceEnd = isFinalCandidate
-    ? Math.min(session.frameCount, coveredVoicedFrame + 13)
+    ? Math.min(session.frameCount, coveredVoicedFrame + 18)
     : session.frameCount;
   const samples = sliceArenaSamples(session, sliceEnd);
   // Never lock live auto-detect previews to an early language guess — Whisper Base
@@ -876,8 +879,9 @@ function previewCaption(session, { isFinalCandidate = false } = {}) {
   // Spanish speech win cleanly as more syllables arrive.
   const hintLanguage = session.sourceLanguage;
   const expectedLanguage = hintLanguage ? undefined : expectedReplyLanguage(session);
-  const draftTokens = session.lastPreview?.tokens;
-  const draftLanguage = session.lastPreview?.language;
+  const usableDraft = session.lastPreview && !session.lastPreview.repeated && session.lastPreview.confidence >= 0.62;
+  const draftTokens = usableDraft ? session.lastPreview.tokens : undefined;
+  const draftLanguage = usableDraft ? session.lastPreview.language : undefined;
 
   const job = {
     session,
@@ -1241,9 +1245,9 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
       coversAllSpeech
       && bestPreview.confident
       && bestPreview.isFinalCandidate
-      && bestPreview.sampleCount >= 22400
-      && (Boolean(session.sourceLanguage) || bestPreview.margin >= 3.8)
-      && (bestPreview.confidence >= 0.88 || (!hasNumbers && bestPreview.confidence >= 0.78)),
+      && bestPreview.sampleCount >= 19200
+      && (Boolean(session.sourceLanguage) || bestPreview.margin >= 2.6)
+      && (bestPreview.confidence >= 0.86 || (!hasNumbers && bestPreview.confidence >= 0.76)),
     );
 
     let result;
@@ -1252,14 +1256,15 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
     } else {
       cancelCaption();
       const lockedSource = session.sourceLanguage;
+      const validDraft = bestPreview && !bestPreview.repeated && bestPreview.confidence >= 0.62;
       result = await runEngine(
         'recognize',
         {
           samples: finalSamples,
           sourceLanguage: lockedSource,
           expectedLanguage: lockedSource ? undefined : expectedReplyLanguage(session),
-          draftTokens: bestPreview?.tokens,
-          draftLanguage: bestPreview?.language,
+          draftTokens: validDraft ? bestPreview.tokens : undefined,
+          draftLanguage: validDraft ? bestPreview.language : undefined,
         },
         [finalSamples.buffer],
         partial => {
