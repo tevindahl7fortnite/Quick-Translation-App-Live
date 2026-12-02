@@ -1,7 +1,7 @@
 const transformers = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2/dist/';
 const espeak = 'https://cdn.jsdelivr.net/npm/@echogarden/espeak-ng-emscripten@0.3.5/';
 
-export const appVersion = 'v20';
+export const appVersion = 'v21';
 
 export const runtime = {
   transformers: transformers + 'transformers.min.js',

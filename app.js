@@ -86,12 +86,16 @@ const MALE_VOICE_NAME = /\b(?:juan|carlos|jorge|diego|alonso|andres|andr[eé]s|r
 const FEMALE_VOICE_NAME = /\b(?:paulina|ang[eé]lica|paloma|ximena|sabina|dalia|marisol|m[oó]nica|soledad|lucia|luc[ií]a|samantha|ava|allison|nicky|victoria|karen)\b/i;
 
 let current;
+let startingSession = false;
+let awaitingMicPermission = false;
+let userInteracted = false;
 let captionJob;
 let sharedWarmPromise;
 let backgroundPreloadStarted = false;
 let activeReplay;
 let idleReplayContext;
 let wakeLockSentinel;
+const sharedAudioArena = new Float32Array(ARENA_SAMPLES);
 let splitModeEnabled = false;
 let chimeEnabled = true;
 let latestTopEs = ''; // Latest English -> Español translation (shown on Top 180° pane)
@@ -290,21 +294,30 @@ function ensureWarmSpeech() {
 
 function warmInstalledVoices() {
   const voiceId = getSelectedVoice();
-  if (voiceId === 'system') return;
-  const warmLangs = ['es', 'en'].filter(lang => hasNaturalVoice(lang, voiceId));
-  if (warmLangs.length) {
-    runEngine('warmVoice', { language: warmLangs, voiceId }).catch(() => {});
+  if (voiceId === 'system' || awaitingMicPermission) return;
+  // Warm at most 1 priority neural voice (Spanish first) so iOS WASM heap stays lean
+  const priorityLang = hasNaturalVoice('es', voiceId)
+    ? 'es'
+    : (hasNaturalVoice('en', voiceId) ? 'en' : undefined);
+  if (priorityLang) {
+    runEngine('warmVoice', { language: [priorityLang], voiceId }).catch(() => {});
   }
 }
 
 function warmModelsWhenCached() {
   if (backgroundPreloadStarted || !isOfflineReady()) return;
   backgroundPreloadStarted = true;
-  setTimeout(() => {
-    ensureWarmSpeech().catch(() => {});
-    preloadTranslator().catch(() => {});
-    warmInstalledVoices();
-  }, 160);
+  // Stagger heavy WASM model loads strictly sequentially so transient peak RAM never trips iOS Jetsam
+  setTimeout(async () => {
+    try {
+      if (awaitingMicPermission) return;
+      await ensureWarmSpeech();
+      if (awaitingMicPermission) return;
+      await preloadTranslator();
+      if (awaitingMicPermission) return;
+      warmInstalledVoices();
+    } catch {}
+  }, 350);
 }
 
 function setDirection(sourceLanguage) {
@@ -1392,15 +1405,23 @@ async function processTurn(session, finalSamples, { cachedPreview, lastVoicedFra
 }
 
 async function start() {
+  if (current || startingSession) return;
+  userInteracted = true;
+  startingSession = true;
   stopActiveReplay();
+  if (idleReplayContext) {
+    idleReplayContext.close().catch(() => {});
+    idleReplayContext = undefined;
+  }
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext) {
+    startingSession = false;
     display('idle', 'Microphone unavailable', 'Open the HTTPS link directly in Safari.');
     return;
   }
   const session = {
     listening: false,
     abort: new AbortController(),
-    audioArena: new Float32Array(ARENA_SAMPLES),
+    audioArena: sharedAudioArena,
     frameCount: 0,
     recordingId: 0,
   };
@@ -1413,32 +1434,26 @@ async function start() {
   updateCustomerCard('working', 'Preparando · Getting ready', 'Un momento…', 'es');
   let preparingModel = false;
   try {
-    session.context = new AudioContext();
-    const detector = createSpeechDetector(16000).then(value => {
-      if (current === session) session.detector = value;
-      else value.dispose();
-    });
-    detector.catch(() => {});
-    const resumed = session.context.resume();
-    resumed.catch(() => {});
-    session.warm = ensureWarmSpeech().then(() => { session.warmReady = true; });
-    session.warm.catch(() => {});
-
-    if (isOfflineReady()) {
-      preloadTranslator(session.abort.signal).catch(() => {});
-    } else {
-      prepareTranslator().catch(error => console.debug('Translator will load on demand', error));
+    // 1. Unlock AudioContext inside the user gesture, then request microphone permission FIRST
+    //    before compiling heavy WASM models or touching SpeechSynthesis (avoids iOS AVAudioSession & Jetsam crashes).
+    session.context = new AudioContext({ latencyHint: 'interactive' });
+    awaitingMicPermission = true;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false },
+        video: false,
+      });
+    } catch ( constraintErr ) {
+      if (constraintErr?.name === 'OverconstrainedError' || constraintErr?.name === 'TypeError') {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      } else {
+        throw constraintErr;
+      }
+    } finally {
+      awaitingMicPermission = false;
     }
 
-    if (window.speechSynthesis) {
-      const unlock = new SpeechSynthesisUtterance('');
-      unlock.volume = 0;
-      speechSynthesis.speak(unlock);
-    }
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false },
-      video: false,
-    });
     if (current !== session) {
       stream.getTracks().forEach(track => track.stop());
       return;
@@ -1446,53 +1461,95 @@ async function start() {
     session.stream = stream;
     stream.getAudioTracks().forEach(track => {
       track.enabled = false;
-      track.addEventListener('ended', () => close(session, 'Microphone disconnected', 'Tap Start listening to reconnect.'));
+      track.addEventListener('ended', () => close(session, 'Microphone disconnected', 'Tap Start translating to reconnect.'));
     });
+
+    // 2. Attach lightweight WebRTC VAD + AudioWorklet capture so listening starts immediately
+    const detector = createSpeechDetector(16000).then(value => {
+      if (current === session) session.detector = value;
+      else value.dispose();
+    });
+    const resumed = session.context.resume().catch(() => {});
     await Promise.all([detector, resumed, session.context.audioWorklet.addModule('./capture.js')]);
     if (current !== session) return;
+
     session.input = session.context.createMediaStreamSource(stream);
     session.capture = new AudioWorkletNode(session.context, 'microphone-capture', { outputChannelCount: [1] });
     session.capture.port.onmessage = event => captureFrame(session, event.data);
     session.input.connect(session.capture);
     // Keep the worklet in the rendering graph. It does not write audio to its output.
     session.capture.connect(session.context.destination);
+
+    // Unlock iOS SpeechSynthesis quietly AFTER PlayAndRecord audio session is established
+    if (window.speechSynthesis) {
+      try {
+        const unlock = new SpeechSynthesisUtterance('');
+        unlock.volume = 0;
+        speechSynthesis.speak(unlock);
+      } catch {}
+    }
+
+    // 3. Stage heavy WASM engines strictly one-by-one (Whisper -> Bergamot -> Voice) to keep peak RAM flat
     preparingModel = true;
+    session.warm = ensureWarmSpeech().then(() => { session.warmReady = true; });
+    session.warm.catch(() => {});
+    startingSession = false;
+
     listen(session, { playReadyChime: true });
     await session.warm;
     if (current !== session) return;
-    preloadTranslator(session.abort.signal).catch(error => console.debug('Translator preload skipped', error));
+    if (isOfflineReady()) {
+      await preloadTranslator(session.abort.signal).catch(error => console.debug('Translator preload skipped', error));
+    } else {
+      await prepareTranslator().catch(error => console.debug('Translator will load on demand', error));
+    }
+    if (current !== session) return;
     warmInstalledVoices();
   } catch (error) {
+    awaitingMicPermission = false;
+    startingSession = false;
     if (current !== session) return;
     console.error(error);
     if (preparingModel) {
       resetAllEngines(error);
       close(session, 'Speech model failed to load', navigator.onLine
-        ? 'Tap Start listening to try again.'
+        ? 'Tap Start translating to try again.'
         : 'Connect to Wi-Fi and download offline files below.');
     } else if (error.name === 'NotAllowedError') {
       close(session, 'Microphone access is off', 'Allow microphone access for this site in Safari and try again.');
     } else {
-      close(session, 'Couldn’t start the microphone', 'Open the app directly in Safari and tap Start listening again.');
+      close(session, 'Couldn’t start the microphone', 'Open the app directly in Safari and tap Start translating again.');
     }
+  } finally {
+    startingSession = false;
   }
 }
 
-setupOffline({ canAutoReload: () => !current && !activeReplay });
+for (const evt of ['pointerdown', 'touchstart', 'keydown']) {
+  window.addEventListener(evt, () => { userInteracted = true; }, { once: true, passive: true });
+}
+
+setupOffline({
+  canAutoReload: () => !userInteracted && !current && !startingSession && !awaitingMicPermission && !activeReplay,
+});
 setSplitMode(splitModeEnabled);
 syncChimeUi();
 refreshSystemVoiceCache();
 window.speechSynthesis?.addEventListener?.('voiceschanged', refreshSystemVoiceCache);
 
 function autoWarmSpanishNeuralVoice() {
+  if (awaitingMicPermission || startingSession || (current && !current.warmReady)) {
+    setTimeout(autoWarmSpanishNeuralVoice, 2500);
+    return;
+  }
   const voiceId = getSelectedVoice();
   if (voiceId === 'system' || !navigator.onLine || navigator.connection?.saveData) return;
   if (hasNaturalVoice('es', voiceId)) {
-    warmInstalledVoices();
+    if (!current) warmInstalledVoices();
     return;
   }
   ensureVoiceLanguageDownloaded('es', voiceId).then(ok => {
-    if (ok) warmInstalledVoices();
+    if (ok && !awaitingMicPermission && !startingSession) warmInstalledVoices();
   }).catch(() => {});
 }
 
@@ -1506,7 +1563,7 @@ if (bootSplash) {
 } else {
   document.body.removeAttribute('data-booting');
 }
-setTimeout(autoWarmSpanishNeuralVoice, 1400);
+setTimeout(autoWarmSpanishNeuralVoice, 3200);
 
 const VOICE_LABELS = { maya: 'Maya HD', mateo: 'Mateo HD', clara: 'Clara HD', leo: 'Leo HD', system: 'Siri' };
 function syncDrawerSummary(selectedVoice = getSelectedVoice(), offlineReady = isOfflineReady()) {
@@ -1727,7 +1784,8 @@ mic.addEventListener('click', () => {
 
 toggle.addEventListener('click', () => current ? close(current) : start());
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
+  // Ignore brief iOS system permission dialog focus blips while awaiting microphone approval
+  if (document.hidden && !awaitingMicPermission) {
     stopActiveReplay();
     if (current) close(current);
   }

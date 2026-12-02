@@ -1,6 +1,12 @@
 import { dataCacheName, defaultVoiceProfile, legacyVoiceModels, voiceProfiles } from './assets.js';
 
-const MAX_HOT_VOICES = 2;
+// Keep 1 neural voice hot in WASM RAM on iOS / mobile devices (< 8 GB RAM) to stay well below Safari's Jetsam limit.
+const MAX_HOT_VOICES = (typeof navigator !== 'undefined' && navigator.deviceMemory >= 8) ? 2 : 1;
+const VOICE_SESSION_OPTIONS = {
+  executionProviders: ['wasm'],
+  enableCpuMemArena: false,
+  enableMemPattern: false,
+};
 const voices = new Map(); // url -> { url, config, session }
 const loadingVoices = new Map();
 const segmenters = new Map();
@@ -251,16 +257,18 @@ export async function warmNaturalVoiceModel(language, { Session, voiceId = defau
   const job = (async () => {
     await evictIfNeeded(url);
     const config = await configFile.json();
-    const bytes = new Uint8Array(await model.arrayBuffer());
+    let bytes = new Uint8Array(await model.arrayBuffer());
     let session;
     try {
-      session = await Session.create(bytes, { executionProviders: ['wasm'] });
+      session = await Session.create(bytes, VOICE_SESSION_OPTIONS);
     } catch {
       for (const [k, v] of voices) {
         await v.session.release().catch(() => {});
         voices.delete(k);
       }
-      session = await Session.create(bytes, { executionProviders: ['wasm'] });
+      session = await Session.create(bytes, VOICE_SESSION_OPTIONS);
+    } finally {
+      bytes = null;
     }
     const entry = { url, language, config, session };
     voices.set(url, entry);

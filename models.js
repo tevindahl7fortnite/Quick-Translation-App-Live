@@ -4,7 +4,14 @@ import { createIncrementalMelExtractor } from './mel-extractor.js';
 import { prepareTextForSpeech, synthesizeNatural, warmNaturalVoiceModel } from './natural-voice.js';
 import { shortenEncoder } from './whisper-encoder.js';
 
-const modelOptions = { device: 'wasm', dtype: 'q8' };
+const modelOptions = {
+  device: 'wasm',
+  dtype: 'q8',
+  session_options: {
+    enableCpuMemArena: false,
+    enableMemPattern: false,
+  },
+};
 const speechModel = 'Xenova/whisper-base';
 const encoderUrl = 'https://huggingface.co/' + speechModel + '/resolve/'
   + modelRevisions[speechModel] + '/onnx/encoder_model_quantized.onnx';
@@ -496,8 +503,11 @@ async function recognizeAudio(
   const actualSamples = rawSampleCount ?? samples.length;
   const isLivePreview = Boolean(isStale) && !isFinalCandidate;
 
+  // Snap encoder input length to 3 fixed buckets (8s / 12s / 30s) instead of arbitrary frame counts
+  // so ONNX Runtime never fragments WASM memory across dozens of distinct input shapes on iOS Safari.
+  const targetSamples = samples.length + padding;
   const maxLength = shortEncoder
-    ? Math.min(480000, Math.ceil((samples.length + padding) / 320) * 320)
+    ? (targetSamples <= 128000 ? 128000 : targetSamples <= 192000 ? 192000 : 480000)
     : 480000;
   const inputTensor = speech._mel
     ? speech._mel(samples, maxLength, Tensor).ort_tensor
